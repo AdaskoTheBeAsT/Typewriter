@@ -50,6 +50,11 @@ internal static class ProjectMetadataMerger
         {
             Delegates = delegates,
             ReferencedTypes = referencedTypes,
+            ProjectPaths = project.ProjectPaths
+                .Concat(second: includedProjects.SelectMany(selector: included => included.ProjectPaths))
+                .Distinct(comparer: StringComparer.OrdinalIgnoreCase)
+                .Order(comparer: StringComparer.OrdinalIgnoreCase)
+                .ToArray(),
         };
     }
 

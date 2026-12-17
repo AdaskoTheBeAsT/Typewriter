@@ -952,6 +952,10 @@ public sealed class CSharpProjectMetadataProviderTests
                 cancellationToken: CancellationToken.None);
 
             metadata.Diagnostics.Should().BeEmpty();
+            metadata.ProjectPaths.Should().BeEquivalentTo(
+                Path.Combine(path1: appDirectory, path2: "App.csproj"),
+                Path.Combine(path1: midDirectory, path2: "Mid.csproj"),
+                Path.Combine(path1: leafDirectory, path2: "Leaf.csproj"));
             metadata.Types.Should().Contain(type => type.FullName == "Leaf.Widget");
             var model = metadata.Types.Should().ContainSingle(type => type.FullName == "App.MyModel").Which;
             var thing = model.Properties.Should().ContainSingle(property => property.Name == "Thing").Which;
