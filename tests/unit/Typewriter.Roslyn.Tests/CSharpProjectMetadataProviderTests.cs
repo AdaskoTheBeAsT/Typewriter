@@ -1049,6 +1049,70 @@ public sealed class CSharpProjectMetadataProviderTests
     }
 
     [Fact]
+    public async Task GetMetadataLoadsReferencedProjectWithItsOwnTargetFramework()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var libraryDirectory = Path.Combine(path1: directory, path2: "Library");
+            var appDirectory = Path.Combine(path1: directory, path2: "App");
+            Directory.CreateDirectory(path: libraryDirectory);
+            Directory.CreateDirectory(path: appDirectory);
+
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: libraryDirectory, path2: "Library.csproj"),
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>netstandard2.0</TargetFramework>
+                            </PropertyGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: libraryDirectory, path2: "Widget.cs"),
+                contents: """
+                          namespace Library;
+
+                          #if NETSTANDARD2_0
+                          public sealed class Widget
+                          {
+                              public int Id { get; set; }
+                          }
+                          #endif
+                          """);
+
+            var appProjectPath = Path.Combine(path1: appDirectory, path2: "App.csproj");
+            await File.WriteAllTextAsync(
+                path: appProjectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>net10.0</TargetFramework>
+                            </PropertyGroup>
+                            <ItemGroup>
+                              <ProjectReference Include="..\Library\Library.csproj" />
+                            </ItemGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: appDirectory, path2: "MyModel.cs"),
+                contents: "namespace App; public sealed class MyModel { public Library.Widget Widget { get; set; } = new(); }");
+            var provider = new CSharpProjectMetadataProvider();
+
+            var metadata = await provider.GetMetadataAsync(
+                project: new ProjectContext(ProjectPath: appProjectPath, WorkspacePath: directory, TargetFramework: "net10.0"),
+                cancellationToken: CancellationToken.None);
+
+            metadata.Diagnostics.Should().BeEmpty();
+            metadata.Types.Should().Contain(type => type.FullName == "Library.Widget");
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
     public async Task GetMetadataRunsSourceGeneratorsBeforeCollectingDiagnostics()
     {
         var directory = CreateProjectDirectory();
