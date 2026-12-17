@@ -339,7 +339,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         var compilation = CSharpCompilation.Create(
             assemblyName: Path.GetFileNameWithoutExtension(path: projectPath),
             syntaxTrees: syntaxTrees,
-            references: CreateReferences(referencePaths: loadedProject.ReferencePaths).Concat(second: projectReferences),
+            references: CreateReferences(referencePaths: ExcludeProjectOutputs(referencePaths: loadedProject.ReferencePaths, projectReferences: projectReferences)).Concat(second: projectReferences),
             options: new CSharpCompilationOptions(
                 outputKind: OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable));
@@ -741,6 +741,21 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
             options: parseOptions,
             path: "__Typewriter.GlobalUsings.g.cs",
             cancellationToken: cancellationToken);
+    }
+
+    // A built project output would duplicate the assembly identity of its source compilation.
+    private static IEnumerable<string> ExcludeProjectOutputs(
+        IEnumerable<string> referencePaths,
+        IReadOnlyList<MetadataReference> projectReferences)
+    {
+        var projectAssemblyNames = projectReferences
+            .OfType<CompilationReference>()
+            .Select(selector: reference => reference.Compilation.AssemblyName)
+            .OfType<string>()
+            .ToHashSet(comparer: StringComparer.OrdinalIgnoreCase);
+        return projectAssemblyNames.Count == 0
+            ? referencePaths
+            : referencePaths.Where(predicate: path => !projectAssemblyNames.Contains(item: Path.GetFileNameWithoutExtension(path: path)));
     }
 
     private static IEnumerable<MetadataReference> CreateReferences(IEnumerable<string> referencePaths)
