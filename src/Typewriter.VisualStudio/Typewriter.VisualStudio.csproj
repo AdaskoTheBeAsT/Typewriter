@@ -73,7 +73,7 @@
     <PackageReference Include="Microsoft.VisualStudio.LanguageServer.Client" Version="[18.12.55,19.0.0)" PrivateAssets="all" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="[18.12.1606,19.0.0)" PrivateAssets="all" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="[18.12.1606,19.0.0)" PrivateAssets="all" />
-    <PackageReference Include="System.Text.Json" Version="[11.0.0,12.0.0)" />
+    <PackageReference Include="System.Text.Json" Version="[11.0.1,12.0.0)" />
   </ItemGroup>
 
   <ItemGroup>
