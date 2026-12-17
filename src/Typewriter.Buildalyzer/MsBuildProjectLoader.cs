@@ -136,7 +136,9 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions();
+        var environmentOptions = CreateEnvironmentOptions(
+            isInnerBuild: !string.IsNullOrWhiteSpace(value: requestedTargetFramework)
+                || (!analyzer.ProjectFile.IsMultiTargeted && analyzer.ProjectFile.TargetFrameworks.Length > 0));
         var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
             ? analyzer.Build(environmentOptions: environmentOptions)
             : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
@@ -411,7 +413,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         path.EndsWith(value: ".sln", comparisonType: StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(value: ".slnx", comparisonType: StringComparison.OrdinalIgnoreCase);
 
-    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions()
+    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions(bool isInnerBuild)
     {
         var environmentOptions = new global::Buildalyzer.Environment.EnvironmentOptions();
         environmentOptions.Arguments.Add(item: "/nodeReuse:false");
@@ -422,7 +424,17 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         // Clean and IncrementalClean delete build outputs; NonExistentFile still forces CoreCompile.
         environmentOptions.TargetsToBuild.Clear();
-        environmentOptions.TargetsToBuild.Add(item: "Compile");
+        if (isInnerBuild)
+        {
+            environmentOptions.TargetsToBuild.Add(item: "Compile");
+        }
+        else
+        {
+            // The outer build of a multi-targeted project has no Compile target.
+            environmentOptions.TargetsToBuild.Add(item: "Build");
+            environmentOptions.GlobalProperties[key: "InnerTargets"] = "Compile";
+        }
+
         environmentOptions.GlobalProperties[key: "NonExistentFile"] = Path.Combine(path1: "__NonExistentSubDir__", path2: "__NonExistentFile__");
 
         return environmentOptions;
