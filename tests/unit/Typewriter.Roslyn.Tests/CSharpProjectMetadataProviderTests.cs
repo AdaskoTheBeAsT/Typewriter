@@ -964,6 +964,67 @@ public sealed class CSharpProjectMetadataProviderTests
     }
 
     [Fact]
+    public async Task GetMetadataIgnoresBuiltOutputOfReferencedProject()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var leafDirectory = Path.Combine(path1: directory, path2: "Leaf");
+            var leafOutputDirectory = Path.Combine(path1: leafDirectory, path2: "bin", path3: "Debug", path4: "net10.0");
+            var appDirectory = Path.Combine(path1: directory, path2: "App");
+            Directory.CreateDirectory(path: leafOutputDirectory);
+            Directory.CreateDirectory(path: appDirectory);
+
+            const string WidgetSource = "namespace Leaf; public sealed class Widget { public int Id { get; set; } }";
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: leafDirectory, path2: "Leaf.csproj"),
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>net10.0</TargetFramework>
+                              <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+                            </PropertyGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(path: Path.Combine(path1: leafDirectory, path2: "Widget.cs"), contents: WidgetSource);
+            EmitAssembly(
+                path: Path.Combine(path1: leafOutputDirectory, path2: "Leaf.dll"),
+                assemblyName: "Leaf",
+                source: "[assembly: System.Reflection.AssemblyVersion(\"1.0.0.0\")] " + WidgetSource);
+
+            var appProjectPath = Path.Combine(path1: appDirectory, path2: "App.csproj");
+            await File.WriteAllTextAsync(
+                path: appProjectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>net10.0</TargetFramework>
+                            </PropertyGroup>
+                            <ItemGroup>
+                              <ProjectReference Include="..\Leaf\Leaf.csproj" />
+                            </ItemGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: appDirectory, path2: "MyModel.cs"),
+                contents: "namespace App; public sealed class MyModel { public Leaf.Widget Widget { get; set; } = new(); }");
+            var provider = new CSharpProjectMetadataProvider();
+
+            var metadata = await provider.GetMetadataAsync(
+                project: new ProjectContext(ProjectPath: appProjectPath, WorkspacePath: directory),
+                cancellationToken: CancellationToken.None);
+
+            metadata.Diagnostics.Should().BeEmpty();
+            var model = metadata.Types.Should().ContainSingle(type => type.FullName == "App.MyModel").Which;
+            model.Properties.Should().ContainSingle(property => property.Name == "Widget").Which.Type.FullName.Should().Be("Leaf.Widget");
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
     public async Task GetMetadataDoesNotLeakReferencedProjectImplicitGlobalUsings()
     {
         var directory = CreateProjectDirectory();

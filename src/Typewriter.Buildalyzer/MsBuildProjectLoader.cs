@@ -420,6 +420,11 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         environmentOptions.GlobalProperties[key: "UseSharedCompilation"] = "false";
         environmentOptions.EnvironmentVariables[key: "MSBUILDDISABLENODEREUSE"] = "1";
 
+        // Clean and IncrementalClean delete build outputs; NonExistentFile still forces CoreCompile.
+        environmentOptions.TargetsToBuild.Clear();
+        environmentOptions.TargetsToBuild.Add(item: "Compile");
+        environmentOptions.GlobalProperties[key: "NonExistentFile"] = Path.Combine(path1: "__NonExistentSubDir__", path2: "__NonExistentFile__");
+
         return environmentOptions;
     }
 
