@@ -1384,6 +1384,11 @@ public sealed class TypewriterGeneratorWorkspaceTests
                     Delegates = _delegates,
                 });
         }
+
+        public async Task<IReadOnlyList<ProjectMetadata>> GetMetadataAsync(
+            IReadOnlyList<ProjectContext> projects,
+            CancellationToken cancellationToken) =>
+            await Task.WhenAll(tasks: projects.Select(selector: project => GetMetadataAsync(project: project, cancellationToken: cancellationToken))).ConfigureAwait(continueOnCapturedContext: false);
     }
 
     private sealed class PassthroughFileWriter : IGeneratedFileWriter
