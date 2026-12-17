@@ -1200,8 +1200,9 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
                          .Select(selector: sourceFile => Path.GetDirectoryName(path: sourceFile.Path))
                          .Where(predicate: sourceDirectory => !string.IsNullOrWhiteSpace(value: sourceDirectory)))
             {
+                // Generated sources under obj and bin are stamped per file; builds keep changing those directories.
                 var directory = Path.GetFullPath(path: sourceDirectory!);
-                if (!directories.ContainsKey(key: directory))
+                if (!IsInIgnoredInputDirectory(path: directory) && !directories.ContainsKey(key: directory))
                 {
                     directories[key: directory] = GetDirectoryStamp(directory: directory);
                 }
@@ -1322,6 +1323,10 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
                 }
             }
         }
+
+        private static bool IsInIgnoredInputDirectory(string path) =>
+            path.Split(separator: [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], options: StringSplitOptions.RemoveEmptyEntries)
+                .Any(predicate: IsIgnoredInputDirectory);
 
         private static bool IsIgnoredInputDirectory(string name) =>
             name.Equals(value: ".git", comparisonType: StringComparison.OrdinalIgnoreCase)

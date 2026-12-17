@@ -42,6 +42,22 @@ public sealed class MetadataReuseTests
     }
 
     [Fact]
+    public async Task BuildOutputChangesNextToGeneratedSourcesDoNotInvalidateMetadata()
+    {
+        using var workspace = new Workspace();
+        await workspace.CreateAsync(count: 1);
+        var generatedDirectory = await workspace.AddGeneratedSourceAsync();
+        var first = await workspace.Provider.GetMetadataAsync(project: workspace.Context, cancellationToken: CancellationToken.None);
+        first.Types.Should().HaveCount(expected: 2);
+
+        await File.WriteAllTextAsync(path: Path.Combine(path1: generatedDirectory, path2: "project.assets.json"), contents: "{}");
+        var second = await workspace.Provider.GetMetadataAsync(project: workspace.Context, cancellationToken: CancellationToken.None);
+
+        second.Should().BeSameAs(expected: first);
+        workspace.LoadCount.Should().Be(expected: 1);
+    }
+
+    [Fact]
     public async Task OwnedTreesPreserveDifferentParseConfigurationsForLinkedSources()
     {
         using var workspace = new Workspace();
@@ -289,6 +305,16 @@ public sealed class MetadataReuseTests
             LoadCount++;
             var loaded = _dependency?.ProjectPath == project.ProjectPath ? _dependency : _loaded!;
             return Task.FromResult(result: loaded with { PreprocessorSymbols = project.TargetFramework == "FIRST" ? ["FIRST"] : [] });
+        }
+
+        public async Task<string> AddGeneratedSourceAsync()
+        {
+            var directory = Path.Combine(path1: _directory, path2: "obj");
+            var source = Path.Combine(path1: directory, path2: "Generated.g.cs");
+            Directory.CreateDirectory(path: directory);
+            await File.WriteAllTextAsync(path: source, contents: "public class Generated { }");
+            _loaded = _loaded! with { SourceFiles = _loaded.SourceFiles.Append(element: source).ToArray() };
+            return directory;
         }
 
         public async Task<string> AddDependencyAsync()
