@@ -42,6 +42,21 @@ public sealed class MetadataReuseTests
     }
 
     [Fact]
+    public async Task LoadingProjectsTogetherLoadsSharedReferencesOnce()
+    {
+        using var workspace = new Workspace();
+        await workspace.CreateAsync(count: 1);
+        var dependencyPath = await workspace.AddDependencyAsync();
+
+        var metadata = await workspace.Provider.GetMetadataAsync(
+            projects: [workspace.Context, workspace.Context with { ProjectPath = dependencyPath }],
+            cancellationToken: CancellationToken.None);
+
+        metadata.Select(selector: project => project.ProjectPath).Should().Equal(workspace.Context.ProjectPath, dependencyPath);
+        workspace.SessionLoads.Should().ContainSingle().Which.Should().HaveCount(expected: 2);
+    }
+
+    [Fact]
     public async Task OwnedTreesPreserveDifferentParseConfigurationsForLinkedSources()
     {
         using var workspace = new Workspace();

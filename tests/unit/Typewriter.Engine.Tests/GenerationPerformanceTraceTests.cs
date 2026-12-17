@@ -137,6 +137,11 @@ public sealed class GenerationPerformanceTraceTests
             project.PerformanceSink?.Invoke(obj: new MetadataStageTiming(ProjectPath: project.ProjectPath, Stage: "Cache validation (Hit)", Elapsed: TimeSpan.Zero));
             return Task.FromResult(result: metadata);
         }
+
+        public async Task<IReadOnlyList<ProjectMetadata>> GetMetadataAsync(
+            IReadOnlyList<ProjectContext> projects,
+            CancellationToken cancellationToken) =>
+            await Task.WhenAll(tasks: projects.Select(selector: project => GetMetadataAsync(project: project, cancellationToken: cancellationToken))).ConfigureAwait(continueOnCapturedContext: false);
     }
 
     private sealed class Writer : IGeneratedFileWriter
