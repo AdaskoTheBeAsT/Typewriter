@@ -18,7 +18,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         ArgumentNullException.ThrowIfNull(argument: project);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return Task.FromResult(result: LoadCore(project: project, cancellationToken: cancellationToken));
+        return Task.FromResult(result: LoadCore(project: project, restore: true, cancellationToken: cancellationToken));
     }
 
     internal static bool IsInAnyDirectory(
@@ -48,6 +48,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
     private static ProjectLoadResult LoadCore(
         ProjectContext project,
+        bool restore,
         CancellationToken cancellationToken,
         LoadSession? session = null)
     {
@@ -70,6 +71,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 projectPath: projectPath,
                 requestedTargetFramework: project.TargetFramework,
                 isRootProject: true,
+                restore: restore,
                 state: state,
                 solutionProperties: solutionProperties,
                 cancellationToken: cancellationToken);
@@ -95,6 +97,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         string projectPath,
         string? requestedTargetFramework,
         bool isRootProject,
+        bool restore,
         LoadState state,
         IReadOnlyDictionary<string, string> solutionProperties,
         CancellationToken cancellationToken)
@@ -136,7 +139,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions();
+        var environmentOptions = CreateEnvironmentOptions(restore: restore);
         var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
             ? analyzer.Build(environmentOptions: environmentOptions)
             : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
@@ -411,9 +414,12 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         path.EndsWith(value: ".sln", comparisonType: StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(value: ".slnx", comparisonType: StringComparison.OrdinalIgnoreCase);
 
-    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions()
+    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions(bool restore)
     {
-        var environmentOptions = new global::Buildalyzer.Environment.EnvironmentOptions();
+        var environmentOptions = new global::Buildalyzer.Environment.EnvironmentOptions
+        {
+            Restore = restore,
+        };
         environmentOptions.Arguments.Add(item: "/nodeReuse:false");
         environmentOptions.GlobalProperties[key: CreateSatelliteAssembliesDependsOnPropertyName] = string.Empty;
         environmentOptions.GlobalProperties[key: PrepareForRunDependsOnPropertyName] = string.Empty;
@@ -523,32 +529,57 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
     internal sealed class LoadSession : IProjectWorkspaceLoader
     {
+        private static readonly int MaxConcurrentLoads = Math.Clamp(value: Environment.ProcessorCount, min: 1, max: 8);
+        private static readonly SemaphoreSlim Concurrency = new(initialCount: MaxConcurrentLoads, maxCount: MaxConcurrentLoads);
         private readonly Lock _sync = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _restoreCovered = new(comparer: PathComparer);
         private string? _workspacePath;
         private global::Buildalyzer.AnalyzerManager? _manager;
 
-        public Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
+        public async Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(argument: project);
             cancellationToken.ThrowIfCancellationRequested();
-            lock (_sync)
+            await Concurrency.WaitAsync(cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                return Task.FromResult(result: LoadCore(project: project, cancellationToken: cancellationToken, session: this));
+                // Restore already covered the project references of every project loaded before.
+                var restore = !_restoreCovered.ContainsKey(key: Path.GetFullPath(path: project.ProjectPath));
+                var result = await Task.Factory.StartNew(
+                    function: () => LoadCore(project: project, restore: restore, cancellationToken: cancellationToken, session: this),
+                    cancellationToken: cancellationToken,
+                    creationOptions: TaskCreationOptions.LongRunning,
+                    scheduler: TaskScheduler.Default).ConfigureAwait(continueOnCapturedContext: false);
+                if (!result.Diagnostics.Any(predicate: diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+                {
+                    foreach (var reference in result.ProjectReferences)
+                    {
+                        _restoreCovered.TryAdd(key: Path.GetFullPath(path: reference), value: 0);
+                    }
+                }
+
+                return result;
+            }
+            finally
+            {
+                Concurrency.Release();
             }
         }
 
         public global::Buildalyzer.AnalyzerManager GetManager(string workspacePath)
         {
-            if (_manager is null || !PathComparer.Equals(x: _workspacePath, y: workspacePath))
+            lock (_sync)
             {
-                // Keep at most one workspace, and never reuse across metadata requests.
-                var manager = CreateAnalyzerManager(workspacePath: workspacePath);
-                _workspacePath = workspacePath;
-                _manager = manager;
-            }
+                if (_manager is null || !PathComparer.Equals(x: _workspacePath, y: workspacePath))
+                {
+                    // Keep at most one workspace, and never reuse across metadata requests.
+                    var manager = CreateAnalyzerManager(workspacePath: workspacePath);
+                    _workspacePath = workspacePath;
+                    _manager = manager;
+                }
 
-            return _manager;
+                return _manager;
+            }
         }
     }
 

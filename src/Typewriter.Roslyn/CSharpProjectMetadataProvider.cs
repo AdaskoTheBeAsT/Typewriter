@@ -48,13 +48,10 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     {
         ArgumentNullException.ThrowIfNull(argument: project);
 
-        var loadedProjects = new Dictionary<string, ProjectMetadataBuildResult>(comparer: StringComparer.OrdinalIgnoreCase);
-        var loadingProjects = new HashSet<string>(comparer: StringComparer.OrdinalIgnoreCase);
         return GetMergedMetadataAsync(
             projectLoader: _projectLoader.CreateSession(),
             project: project,
-            loadedProjects: loadedProjects,
-            loadingProjects: loadingProjects,
+            loadedProjects: CreateLoadedProjects(),
             validationSession: new ManifestValidationSession(cancellationToken: cancellationToken),
             cancellationToken: cancellationToken);
     }
@@ -73,13 +70,11 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     {
         ArgumentNullException.ThrowIfNull(argument: project);
 
-        var loadedProjects = new Dictionary<string, ProjectMetadataBuildResult>(comparer: StringComparer.OrdinalIgnoreCase);
-        var loadingProjects = new HashSet<string>(comparer: StringComparer.OrdinalIgnoreCase);
         var result = await GetMetadataCoreAsync(
             projectLoader: _projectLoader.CreateSession(),
             project: project,
-            loadedProjects: loadedProjects,
-            loadingProjects: loadingProjects,
+            loadedProjects: CreateLoadedProjects(),
+            ancestors: ImmutableHashSet<string>.Empty.WithComparer(equalityComparer: StringComparer.OrdinalIgnoreCase),
             validationSession: new ManifestValidationSession(cancellationToken: cancellationToken),
             cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
         return result.Compilation;
@@ -105,11 +100,13 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         SyntaxTreeCacheOrder.Clear();
     }
 
+    private static ConcurrentDictionary<string, Task<ProjectMetadataBuildResult>> CreateLoadedProjects() =>
+        new(comparer: StringComparer.OrdinalIgnoreCase);
+
     private static async Task<ProjectMetadata> GetMergedMetadataAsync(
         IProjectWorkspaceLoader projectLoader,
         ProjectContext project,
-        IDictionary<string, ProjectMetadataBuildResult> loadedProjects,
-        ISet<string> loadingProjects,
+        ConcurrentDictionary<string, Task<ProjectMetadataBuildResult>> loadedProjects,
         ManifestValidationSession validationSession,
         CancellationToken cancellationToken)
     {
@@ -117,7 +114,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
             projectLoader: projectLoader,
             project: project,
             loadedProjects: loadedProjects,
-            loadingProjects: loadingProjects,
+            ancestors: ImmutableHashSet<string>.Empty.WithComparer(equalityComparer: StringComparer.OrdinalIgnoreCase),
             validationSession: validationSession,
             cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
         var timer = new MetadataStageTimer(project: project);
@@ -126,22 +123,75 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         return metadata;
     }
 
-#pragma warning disable MA0051 // Method is too long
-    private static async Task<ProjectMetadataBuildResult> GetMetadataCoreAsync(
+    private static Task<ProjectMetadataBuildResult> GetMetadataCoreAsync(
         IProjectWorkspaceLoader projectLoader,
         ProjectContext project,
-        IDictionary<string, ProjectMetadataBuildResult> loadedProjects,
-        ISet<string> loadingProjects,
+        ConcurrentDictionary<string, Task<ProjectMetadataBuildResult>> loadedProjects,
+        ImmutableHashSet<string> ancestors,
+        ManifestValidationSession validationSession,
+        CancellationToken cancellationToken)
+    {
+        var projectPath = Path.GetFullPath(path: project.ProjectPath);
+        if (ancestors.Contains(item: projectPath))
+        {
+            return Task.FromResult(
+                result: new ProjectMetadataBuildResult(
+                    LocalMetadata: CreateEmptyProjectMetadata(projectPath: projectPath),
+                    Compilation: null,
+                    ReferencedProjects: []));
+        }
+
+        if (loadedProjects.TryGetValue(key: projectPath, value: out var existing))
+        {
+            return existing;
+        }
+
+        var completion = new TaskCompletionSource<ProjectMetadataBuildResult>(creationOptions: TaskCreationOptions.RunContinuationsAsynchronously);
+        var winner = loadedProjects.GetOrAdd(key: projectPath, value: completion.Task);
+        if (!ReferenceEquals(objA: winner, objB: completion.Task))
+        {
+            return winner;
+        }
+
+        _ = Task.Run(
+            function: async () =>
+            {
+                try
+                {
+                    completion.TrySetResult(
+                        result: await LoadMetadataCoreAsync(
+                            projectLoader: projectLoader,
+                            project: project,
+                            projectPath: projectPath,
+                            loadedProjects: loadedProjects,
+                            ancestors: ancestors.Add(item: projectPath),
+                            validationSession: validationSession,
+                            cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false));
+                }
+                catch (OperationCanceledException exception)
+                {
+                    completion.TrySetCanceled(cancellationToken: exception.CancellationToken);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    completion.TrySetException(exception: exception);
+                }
+            },
+            cancellationToken: CancellationToken.None);
+        return completion.Task;
+    }
+
+#pragma warning disable MA0051 // Method is too long
+    private static async Task<ProjectMetadataBuildResult> LoadMetadataCoreAsync(
+        IProjectWorkspaceLoader projectLoader,
+        ProjectContext project,
+        string projectPath,
+        ConcurrentDictionary<string, Task<ProjectMetadataBuildResult>> loadedProjects,
+        ImmutableHashSet<string> ancestors,
         ManifestValidationSession validationSession,
         CancellationToken cancellationToken)
 #pragma warning restore MA0051 // Method is too long
     {
-        var projectPath = Path.GetFullPath(path: project.ProjectPath);
-        if (loadedProjects.TryGetValue(key: projectPath, value: out var cachedResult))
-        {
-            return cachedResult;
-        }
-
         var validationVersion = validationSession.Version;
         var metadataCacheKey = new ProjectMetadataCacheKey(
             ProjectPath: projectPath,
@@ -149,7 +199,12 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
             TargetFramework: project.TargetFramework ?? string.Empty,
             RunFullDiagnostics: project.RunFullDiagnostics);
         var timer = new MetadataStageTimer(project: project);
-        var cacheLookup = LookupCache(cacheKey: metadataCacheKey, validationSession: validationSession);
+        CacheLookupResult cacheLookup;
+        lock (validationSession)
+        {
+            cacheLookup = LookupCache(cacheKey: metadataCacheKey, validationSession: validationSession);
+        }
+
         if (project.PerformanceSink is not null)
         {
             timer.Complete(stage: $"Cache validation ({cacheLookup.Outcome})");
@@ -157,17 +212,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
 
         if (cacheLookup.Outcome == CacheLookupOutcome.Hit)
         {
-            cachedResult = cacheLookup.Result!;
-            loadedProjects[key: projectPath] = cachedResult;
-            return cachedResult;
-        }
-
-        if (!loadingProjects.Add(item: projectPath))
-        {
-            return new ProjectMetadataBuildResult(
-                LocalMetadata: CreateEmptyProjectMetadata(projectPath: projectPath),
-                Compilation: null,
-                ReferencedProjects: []);
+            return cacheLookup.Result!;
         }
 
         ProjectLoadResult loadedProject;
@@ -180,14 +225,10 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         {
             if (!File.Exists(path: projectPath))
             {
-                return CacheResult(
-                    projectPath: projectPath,
-                    result: new ProjectMetadataBuildResult(
-                        LocalMetadata: CreateProjectFileMissingMetadata(projectPath: projectPath),
-                        Compilation: null,
-                        ReferencedProjects: []),
-                    loadedProjects: loadedProjects,
-                    loadingProjects: loadingProjects);
+                return new ProjectMetadataBuildResult(
+                    LocalMetadata: CreateProjectFileMissingMetadata(projectPath: projectPath),
+                    Compilation: null,
+                    ReferencedProjects: []);
             }
 
             timer = new MetadataStageTimer(project: project);
@@ -198,35 +239,30 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
 
         if (loadedProject.Diagnostics.Any(predicate: diagnostic => diagnostic.Severity == Typewriter.Abstractions.DiagnosticSeverity.Error))
         {
-            return CacheResult(
-                projectPath: projectPath,
-                result: new ProjectMetadataBuildResult(
-                    LocalMetadata: CreateProjectLoadFailedMetadata(projectPath: projectPath, diagnostics: loadedProject.Diagnostics),
-                    Compilation: null,
-                    ReferencedProjects: []),
-                loadedProjects: loadedProjects,
-                loadingProjects: loadingProjects);
+            return new ProjectMetadataBuildResult(
+                LocalMetadata: CreateProjectLoadFailedMetadata(projectPath: projectPath, diagnostics: loadedProject.Diagnostics),
+                Compilation: null,
+                ReferencedProjects: []);
         }
 
-        var referencedProjects = new List<ProjectMetadataBuildResult>();
-        foreach (var projectReference in loadedProject.ProjectReferences)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            referencedProjects.Add(
-                item: await GetMetadataCoreAsync(
-                    projectLoader: projectLoader,
-                    project: new ProjectContext(
-                        ProjectPath: projectReference,
-                        WorkspacePath: project.WorkspacePath,
-                        TargetFramework: project.TargetFramework ?? loadedProject.TargetFramework)
-                    {
-                        PerformanceSink = project.PerformanceSink,
-                    },
-                    loadedProjects: loadedProjects,
-                    loadingProjects: loadingProjects,
-                    validationSession: validationSession,
-                    cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false));
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var referencedProjects = (await Task.WhenAll(
+                tasks: loadedProject.ProjectReferences.Select(
+                    selector: projectReference => GetMetadataCoreAsync(
+                        projectLoader: projectLoader,
+                        project: new ProjectContext(
+                            ProjectPath: projectReference,
+                            WorkspacePath: project.WorkspacePath,
+                            TargetFramework: project.TargetFramework ?? loadedProject.TargetFramework)
+                        {
+                            PerformanceSink = project.PerformanceSink,
+                        },
+                        loadedProjects: loadedProjects,
+                        ancestors: ancestors,
+                        validationSession: validationSession,
+                        cancellationToken: cancellationToken)))
+            .ConfigureAwait(continueOnCapturedContext: false))
+            .ToList();
 
         timer = new MetadataStageTimer(project: project);
         var projectReferences = CreateCompilationReferences(
@@ -249,11 +285,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         timer = new MetadataStageTimer(project: project);
         AddCachedResult(cacheKey: metadataCacheKey, result: result, loadedProject: loadedProject, validatedVersion: validationVersion);
         timer.Complete(stage: "Cache publication");
-        return CacheResult(
-            projectPath: projectPath,
-            result: result,
-            loadedProjects: loadedProjects,
-            loadingProjects: loadingProjects);
+        return result;
     }
 
 #pragma warning disable MA0051 // Method is too long
@@ -682,17 +714,6 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
                 return;
             }
         }
-    }
-
-    private static ProjectMetadataBuildResult CacheResult(
-        string projectPath,
-        ProjectMetadataBuildResult result,
-        IDictionary<string, ProjectMetadataBuildResult> loadedProjects,
-        ISet<string> loadingProjects)
-    {
-        loadingProjects.Remove(item: projectPath);
-        loadedProjects[key: projectPath] = result;
-        return result;
     }
 
     private static ProjectMetadata CreateEmptyProjectMetadata(string projectPath) =>
