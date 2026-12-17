@@ -337,6 +337,52 @@ public sealed class MsBuildProjectLoaderTests
     }
 
     [Fact]
+    public async Task LoadAsyncUsesProjectUsingItemsAsGlobalUsings()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var projectPath = Path.Combine(path1: directory, path2: "Sample.csproj");
+            await File.WriteAllTextAsync(
+                path: projectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>net48</TargetFramework>
+                              <ImplicitUsings>enable</ImplicitUsings>
+                              <LangVersion>latest</LangVersion>
+                            </PropertyGroup>
+                            <ItemGroup>
+                              <Using Include="System.Text" />
+                              <Using Remove="System.IO" />
+                              <Using Include="System.Console" Static="true" />
+                              <Using Include="System.Collections.Generic.List&lt;int&gt;" Alias="IntList" />
+                            </ItemGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(path: Path.Combine(path1: directory, path2: "Model.cs"), contents: "namespace Sample; public sealed class Model { }");
+
+            var loader = new MsBuildProjectLoader();
+
+            var result = await loader.LoadAsync(
+                project: new ProjectContext(ProjectPath: projectPath, WorkspacePath: directory, TargetFramework: "net48"),
+                cancellationToken: CancellationToken.None);
+
+            result.Diagnostics.Should().BeEmpty();
+            result.GlobalUsings.Should().Contain("System.Text");
+            result.GlobalUsings.Should().Contain("System.Linq");
+            result.GlobalUsings.Should().NotContain("System.IO");
+            result.GlobalUsings.Should().NotContain("System.Net.Http");
+            result.GlobalUsings.Should().NotContain("System.Console");
+            result.GlobalUsings.Should().NotContain("System.Collections.Generic.List<int>");
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
     public async Task LoadAsyncIncludesGeneratedAnalyzerConfigFiles()
     {
         var directory = CreateProjectDirectory();
