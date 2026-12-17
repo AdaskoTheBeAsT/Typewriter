@@ -326,9 +326,15 @@ public sealed class MetadataReuseTests
 
         private sealed class Session(Workspace owner, List<string> loads) : IProjectWorkspaceLoader
         {
+            private readonly Lock _sync = new();
+
             public Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
             {
-                loads.Add(item: project.ProjectPath);
+                lock (_sync)
+                {
+                    loads.Add(item: project.ProjectPath);
+                }
+
                 return owner.LoadAsync(project: project, cancellationToken: cancellationToken);
             }
         }
