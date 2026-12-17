@@ -134,6 +134,14 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
             return;
         }
 
+        var declaredTargetFrameworks = analyzer.ProjectFile.TargetFrameworks;
+        if (!string.IsNullOrWhiteSpace(value: requestedTargetFramework)
+            && declaredTargetFrameworks.Length > 0
+            && !declaredTargetFrameworks.Contains(value: requestedTargetFramework, comparer: StringComparer.OrdinalIgnoreCase))
+        {
+            requestedTargetFramework = null;
+        }
+
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
         var environmentOptions = CreateEnvironmentOptions();
