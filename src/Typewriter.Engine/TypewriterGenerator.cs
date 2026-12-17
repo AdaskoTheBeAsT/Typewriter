@@ -754,9 +754,13 @@ public sealed class TypewriterGenerator : ITypewriterGenerator
             unresolvedNames: unresolvedNames);
         ReportUnresolvedIncludedProjects(template: template, unresolvedNames: unresolvedNames, diagnostics: diagnostics);
 
-        var currentProjectPath = Path.GetFullPath(path: project.ProjectPath);
+        // Projects in the current project's reference graph already contribute their source files.
+        var loadedProjectPaths = new HashSet<string>(collection: project.ProjectPaths, comparer: StringComparer.OrdinalIgnoreCase)
+        {
+            Path.GetFullPath(path: project.ProjectPath),
+        };
         var additionalProjectPaths = includedProjectPaths
-            .Where(predicate: includedPath => !includedPath.Equals(value: currentProjectPath, comparisonType: StringComparison.OrdinalIgnoreCase))
+            .Where(predicate: includedPath => !loadedProjectPaths.Contains(item: includedPath))
             .ToArray();
         if (additionalProjectPaths.Length == 0)
         {

@@ -60,7 +60,9 @@ internal sealed class ProjectMetadataGraph
     private static string GetTypeIdentity(TypeMetadata type) =>
         $"{type.FullName}\u001F{type.AssemblyName}\u001F{type.TypeParameters.Count.ToString(provider: System.Globalization.CultureInfo.InvariantCulture)}";
 
+#pragma warning disable MA0051 // Method is too long
     private ProjectMetadata Merge(CancellationToken cancellationToken)
+#pragma warning restore MA0051 // Method is too long
     {
         var sourceFiles = new Dictionary<string, SourceFileMetadata>(comparer: StringComparer.OrdinalIgnoreCase);
         var types = new Dictionary<string, TypeMetadata>(comparer: StringComparer.Ordinal);
@@ -68,6 +70,7 @@ internal sealed class ProjectMetadataGraph
         var referencedTypes = new Dictionary<string, TypeMetadata>(comparer: StringComparer.Ordinal);
 #pragma warning restore IDE0028
         var delegates = new Dictionary<string, DelegateMetadata>(comparer: StringComparer.Ordinal);
+        var projectPaths = new HashSet<string>(comparer: StringComparer.OrdinalIgnoreCase);
         var visited = new HashSet<ProjectMetadataGraph>(comparer: ReferenceEqualityComparer.Instance);
         var pending = new Stack<ProjectMetadataGraph>();
         pending.Push(item: this);
@@ -79,6 +82,7 @@ internal sealed class ProjectMetadataGraph
                 continue;
             }
 
+            projectPaths.Add(item: Path.GetFullPath(path: current.LocalMetadata.ProjectPath));
             foreach (var sourceFile in current.LocalMetadata.SourceFiles)
             {
                 sourceFiles.TryAdd(key: Path.GetFullPath(path: sourceFile.Path), value: sourceFile);
@@ -119,6 +123,7 @@ internal sealed class ProjectMetadataGraph
                 .OrderBy(keySelector: type => type.FullName, comparer: StringComparer.Ordinal)
                 .ThenBy(keySelector: type => type.AssemblyName, comparer: StringComparer.Ordinal)
                 .ToArray(),
+            ProjectPaths = projectPaths.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
         };
     }
 

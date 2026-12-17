@@ -456,6 +456,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
                 .OrderBy(keySelector: type => type.FullName, comparer: StringComparer.Ordinal)
                 .ToArray(),
             ReferencedTypes = generatedTypes,
+            ProjectPaths = [projectPath],
         };
 
         timer.Complete(stage: "Metadata extraction");

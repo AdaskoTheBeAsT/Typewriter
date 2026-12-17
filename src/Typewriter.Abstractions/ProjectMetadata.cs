@@ -9,4 +9,6 @@ public sealed record ProjectMetadata(
     public IReadOnlyList<DelegateMetadata> Delegates { get; init; } = [];
 
     public IReadOnlyList<TypeMetadata> ReferencedTypes { get; init; } = [];
+
+    public IReadOnlyList<string> ProjectPaths { get; init; } = [];
 }
