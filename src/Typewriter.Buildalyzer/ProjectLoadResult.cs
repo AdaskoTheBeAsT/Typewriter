@@ -16,4 +16,7 @@ public sealed record ProjectLoadResult(
     IReadOnlyList<string> AnalyzerReferences,
     IReadOnlyList<string> AdditionalFiles,
     IReadOnlyList<string> AnalyzerConfigFiles,
-    IReadOnlyList<GenerationDiagnostic> Diagnostics);
+    IReadOnlyList<GenerationDiagnostic> Diagnostics)
+{
+    public string? AssemblyName { get; init; }
+}

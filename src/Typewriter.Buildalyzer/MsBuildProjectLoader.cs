@@ -187,6 +187,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         {
             state.ProjectDirectory = Path.GetDirectoryName(path: result.ProjectFilePath) ?? Environment.CurrentDirectory;
             state.TargetFramework = result.TargetFramework;
+            state.AssemblyName = result.GetProperty(name: "AssemblyName");
             state.NullableEnabled = IsEnabled(value: result.GetProperty(name: "Nullable"));
             state.ImplicitUsingsEnabled = IsEnabled(value: result.GetProperty(name: "ImplicitUsings"));
             state.GlobalUsings.UnionWith(other: GetImplicitUsings(enabled: state.ImplicitUsingsEnabled));
@@ -583,6 +584,8 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         public string? TargetFramework { get; set; }
 
+        public string? AssemblyName { get; set; }
+
         public bool NullableEnabled { get; set; }
 
         public bool ImplicitUsingsEnabled { get; set; }
@@ -624,6 +627,9 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 AnalyzerReferences: AnalyzerReferences.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
                 AdditionalFiles: AdditionalFiles.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
                 AnalyzerConfigFiles: AnalyzerConfigFiles.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
-                Diagnostics: Diagnostics.ToArray());
+                Diagnostics: Diagnostics.ToArray())
+            {
+                AssemblyName = AssemblyName,
+            };
     }
 }

@@ -963,14 +963,18 @@ public sealed class CSharpProjectMetadataProviderTests
         }
     }
 
-    [Fact]
-    public async Task GetMetadataIgnoresBuiltOutputOfReferencedProject()
+    [Theory]
+    [InlineData("Leaf", false)]
+    [InlineData("Company.Leaf", false)]
+    [InlineData("Company.Leaf", true)]
+    public async Task GetMetadataIgnoresBuiltOutputOfReferencedProject(string assemblyName, bool produceReferenceAssembly)
     {
         var directory = CreateProjectDirectory();
         try
         {
             var leafDirectory = Path.Combine(path1: directory, path2: "Leaf");
-            var leafOutputDirectory = Path.Combine(path1: leafDirectory, path2: "bin", path3: "Debug", path4: "net10.0");
+            var leafBuildDirectory = Path.Combine(path1: leafDirectory, path2: produceReferenceAssembly ? "obj" : "bin", path3: "Debug", path4: "net10.0");
+            var leafOutputDirectory = produceReferenceAssembly ? Path.Combine(path1: leafBuildDirectory, path2: "ref") : leafBuildDirectory;
             var appDirectory = Path.Combine(path1: directory, path2: "App");
             Directory.CreateDirectory(path: leafOutputDirectory);
             Directory.CreateDirectory(path: appDirectory);
@@ -978,18 +982,19 @@ public sealed class CSharpProjectMetadataProviderTests
             const string WidgetSource = "namespace Leaf; public sealed class Widget { public int Id { get; set; } }";
             await File.WriteAllTextAsync(
                 path: Path.Combine(path1: leafDirectory, path2: "Leaf.csproj"),
-                contents: """
-                          <Project Sdk="Microsoft.NET.Sdk">
-                            <PropertyGroup>
-                              <TargetFramework>net10.0</TargetFramework>
-                              <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
-                            </PropertyGroup>
-                          </Project>
-                          """);
+                contents: $"""
+                           <Project Sdk="Microsoft.NET.Sdk">
+                             <PropertyGroup>
+                               <TargetFramework>net10.0</TargetFramework>
+                               <AssemblyName>{assemblyName}</AssemblyName>
+                               <ProduceReferenceAssembly>{(produceReferenceAssembly ? "true" : "false")}</ProduceReferenceAssembly>
+                             </PropertyGroup>
+                           </Project>
+                           """);
             await File.WriteAllTextAsync(path: Path.Combine(path1: leafDirectory, path2: "Widget.cs"), contents: WidgetSource);
             EmitAssembly(
-                path: Path.Combine(path1: leafOutputDirectory, path2: "Leaf.dll"),
-                assemblyName: "Leaf",
+                path: Path.Combine(path1: leafOutputDirectory, path2: assemblyName + ".dll"),
+                assemblyName: assemblyName,
                 source: "[assembly: System.Reflection.AssemblyVersion(\"1.0.0.0\")] " + WidgetSource);
 
             var appProjectPath = Path.Combine(path1: appDirectory, path2: "App.csproj");
