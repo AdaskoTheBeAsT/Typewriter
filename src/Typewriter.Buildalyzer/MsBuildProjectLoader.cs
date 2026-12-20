@@ -136,12 +136,15 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions(
-            isInnerBuild: !string.IsNullOrWhiteSpace(value: requestedTargetFramework)
-                || (!analyzer.ProjectFile.IsMultiTargeted && analyzer.ProjectFile.TargetFrameworks.Length > 0));
-        var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
-            ? analyzer.Build(environmentOptions: environmentOptions)
-            : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
+        var isInnerBuild = !string.IsNullOrWhiteSpace(value: requestedTargetFramework) || !analyzer.ProjectFile.IsMultiTargeted;
+        var results = BuildProject(analyzer: analyzer, requestedTargetFramework: requestedTargetFramework, isInnerBuild: isInnerBuild);
+
+        // ProjectFile does not read TargetFrameworks set in an import, so only MSBuild can tell the project is multi-targeted.
+        if (isInnerBuild && analyzer.ProjectFile.TargetFrameworks.Length == 0 && IsMissingCompileTarget(results: results))
+        {
+            results = BuildProject(analyzer: analyzer, requestedTargetFramework: requestedTargetFramework, isInnerBuild: false);
+        }
+
         var result = SelectResult(results: results, requestedTargetFramework: requestedTargetFramework);
         if (result is null)
         {
@@ -254,6 +257,22 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         return results.Results.FirstOrDefault(predicate: result => result.Succeeded && result.SourceFiles.Length > 0)
             ?? results.Results.FirstOrDefault();
     }
+
+    private static global::Buildalyzer.IAnalyzerResults BuildProject(
+        global::Buildalyzer.IProjectAnalyzer analyzer,
+        string? requestedTargetFramework,
+        bool isInnerBuild)
+    {
+        var environmentOptions = CreateEnvironmentOptions(isInnerBuild: isInnerBuild);
+        return string.IsNullOrWhiteSpace(value: requestedTargetFramework)
+            ? analyzer.Build(environmentOptions: environmentOptions)
+            : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
+    }
+
+    private static bool IsMissingCompileTarget(global::Buildalyzer.IAnalyzerResults results) =>
+        results.BuildEventArguments
+            .OfType<BuildErrorEventArgs>()
+            .Any(predicate: error => string.Equals(a: error.Code, b: "MSB4057", comparisonType: StringComparison.Ordinal));
 
     private static IReadOnlyList<GenerationDiagnostic> CreateBuildErrorDiagnostics(
         global::Buildalyzer.IAnalyzerResults results,
