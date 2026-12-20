@@ -105,6 +105,137 @@ public sealed class MsBuildProjectLoaderTests
     }
 
     [Fact]
+    public async Task LoadAsyncKeepsBuildOutputs()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var projectPath = Path.Combine(path1: directory, path2: "Sample.csproj");
+            await File.WriteAllTextAsync(
+                path: projectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>net10.0</TargetFramework>
+                            </PropertyGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(path: Path.Combine(path1: directory, path2: "Model.cs"), contents: "namespace Sample; public sealed class Model { }");
+            var outputDirectory = Path.Combine(path1: directory, path2: "bin", path3: "Debug", path4: "net10.0");
+            var outputPath = Path.Combine(path1: outputDirectory, path2: "Sample.dll");
+            var intermediateDirectory = Path.Combine(path1: directory, path2: "obj", path3: "Debug", path4: "net10.0");
+            Directory.CreateDirectory(path: outputDirectory);
+            Directory.CreateDirectory(path: intermediateDirectory);
+            await File.WriteAllTextAsync(path: outputPath, contents: "output");
+            await File.WriteAllTextAsync(path: Path.Combine(path1: intermediateDirectory, path2: "Sample.csproj.FileListAbsolute.txt"), contents: outputPath);
+
+            var loader = new MsBuildProjectLoader();
+
+            var result = await loader.LoadAsync(
+                project: new ProjectContext(ProjectPath: projectPath, WorkspacePath: directory, TargetFramework: "net10.0"),
+                cancellationToken: CancellationToken.None);
+
+            result.Diagnostics.Should().BeEmpty();
+            result.SourceFiles.Should().Contain(path => path.EndsWith(value: "Model.cs", comparisonType: StringComparison.OrdinalIgnoreCase));
+            File.Exists(path: outputPath).Should().BeTrue();
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
+    public async Task LoadAsyncKeepsBuildOutputsOfMultiTargetedProject()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var projectPath = Path.Combine(path1: directory, path2: "Sample.csproj");
+            await File.WriteAllTextAsync(
+                path: projectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFrameworks>net10.0</TargetFrameworks>
+                            </PropertyGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(path: Path.Combine(path1: directory, path2: "Model.cs"), contents: "namespace Sample; public sealed class Model { }");
+            var outputDirectory = Path.Combine(path1: directory, path2: "bin", path3: "Debug", path4: "net10.0");
+            var outputPath = Path.Combine(path1: outputDirectory, path2: "Sample.dll");
+            var intermediateDirectory = Path.Combine(path1: directory, path2: "obj", path3: "Debug", path4: "net10.0");
+            Directory.CreateDirectory(path: outputDirectory);
+            Directory.CreateDirectory(path: intermediateDirectory);
+            await File.WriteAllTextAsync(path: outputPath, contents: "output");
+            await File.WriteAllTextAsync(path: Path.Combine(path1: intermediateDirectory, path2: "Sample.csproj.FileListAbsolute.txt"), contents: outputPath);
+
+            var loader = new MsBuildProjectLoader();
+
+            var result = await loader.LoadAsync(
+                project: new ProjectContext(ProjectPath: projectPath, WorkspacePath: directory),
+                cancellationToken: CancellationToken.None);
+
+            result.Diagnostics.Should().BeEmpty();
+            result.SourceFiles.Should().Contain(path => path.EndsWith(value: "Model.cs", comparisonType: StringComparison.OrdinalIgnoreCase));
+            File.Exists(path: outputPath).Should().BeTrue();
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Theory]
+    [InlineData("TargetFramework")]
+    [InlineData("TargetFrameworks")]
+    public async Task LoadAsyncKeepsBuildOutputsWhenTargetFrameworkIsImported(string propertyName)
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: directory, path2: "Directory.Build.props"),
+                contents: $"""
+                           <Project>
+                             <PropertyGroup>
+                               <{propertyName}>net10.0</{propertyName}>
+                             </PropertyGroup>
+                           </Project>
+                           """);
+            var projectPath = Path.Combine(path1: directory, path2: "Sample.csproj");
+            await File.WriteAllTextAsync(
+                path: projectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(path: Path.Combine(path1: directory, path2: "Model.cs"), contents: "namespace Sample; public sealed class Model { }");
+            var outputDirectory = Path.Combine(path1: directory, path2: "bin", path3: "Debug", path4: "net10.0");
+            var outputPath = Path.Combine(path1: outputDirectory, path2: "Sample.dll");
+            var intermediateDirectory = Path.Combine(path1: directory, path2: "obj", path3: "Debug", path4: "net10.0");
+            Directory.CreateDirectory(path: outputDirectory);
+            Directory.CreateDirectory(path: intermediateDirectory);
+            await File.WriteAllTextAsync(path: outputPath, contents: "output");
+            await File.WriteAllTextAsync(path: Path.Combine(path1: intermediateDirectory, path2: "Sample.csproj.FileListAbsolute.txt"), contents: outputPath);
+
+            var loader = new MsBuildProjectLoader();
+
+            var result = await loader.LoadAsync(
+                project: new ProjectContext(ProjectPath: projectPath, WorkspacePath: directory),
+                cancellationToken: CancellationToken.None);
+
+            result.Diagnostics.Should().BeEmpty();
+            result.SourceFiles.Should().Contain(path => path.EndsWith(value: "Model.cs", comparisonType: StringComparison.OrdinalIgnoreCase));
+            File.Exists(path: outputPath).Should().BeTrue();
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
     public async Task LoadAsyncParsesSdkProjectWithLocalizedResources()
     {
         var directory = CreateProjectDirectory();
