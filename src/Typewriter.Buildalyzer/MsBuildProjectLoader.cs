@@ -59,7 +59,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 message: $"Project file does not exist: {projectPath}.");
         }
 
-        var state = new LoadState(projectPath: projectPath);
+        var state = new LoadState(projectPath: projectPath, environments: session?.Environments ?? new BuildEnvironmentCache());
         try
         {
             var workspacePath = Path.GetFullPath(path: project.WorkspacePath);
@@ -136,10 +136,9 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions();
-        var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
-            ? analyzer.Build(environmentOptions: environmentOptions)
-            : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
+        var targetFramework = string.IsNullOrWhiteSpace(value: requestedTargetFramework) ? null : requestedTargetFramework;
+        var environment = state.Environments.GetEnvironment(analyzer: analyzer, targetFramework: targetFramework, options: CreateEnvironmentOptions());
+        var results = analyzer.Build(targetFramework: targetFramework!, buildEnvironment: environment);
         var result = SelectResult(results: results, requestedTargetFramework: requestedTargetFramework);
         if (result is null)
         {
@@ -527,6 +526,8 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         private string? _workspacePath;
         private global::Buildalyzer.AnalyzerManager? _manager;
 
+        public BuildEnvironmentCache Environments { get; } = new();
+
         public Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(argument: project);
@@ -554,13 +555,16 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
     private sealed class LoadState
     {
-        public LoadState(string projectPath)
+        public LoadState(string projectPath, BuildEnvironmentCache environments)
         {
             ProjectPath = projectPath;
+            Environments = environments;
             ProjectDirectory = Path.GetDirectoryName(path: projectPath) ?? Environment.CurrentDirectory;
         }
 
         public string ProjectPath { get; }
+
+        public BuildEnvironmentCache Environments { get; }
 
         public string ProjectDirectory { get; set; }
 
