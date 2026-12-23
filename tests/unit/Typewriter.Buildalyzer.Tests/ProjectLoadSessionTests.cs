@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwesomeAssertions;
 using Typewriter.Abstractions;
 using Xunit;
@@ -61,6 +62,77 @@ public sealed class ProjectLoadSessionTests
             var moved = await session.LoadAsync(project: context with { WorkspacePath = other }, cancellationToken: CancellationToken.None);
             moved.Diagnostics.Should().BeEmpty();
             session.GetManager(workspacePath: other).Should().NotBeSameAs(manager);
+        }
+        finally
+        {
+            Directory.Delete(path: directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionNeverRestoresConcurrentLoadsAtTheSameTime(bool sharedRestoreFails)
+    {
+        var directory = Path.Combine(path1: Path.GetTempPath(), path2: "Typewriter.Session-" + Guid.NewGuid().ToString(format: "N"));
+        Directory.CreateDirectory(path: directory);
+        try
+        {
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: directory, path2: "Directory.Build.targets"),
+                contents: """
+                          <Project>
+                            <Target Name="FailSharedRestore" BeforeTargets="LogRestoreStart" Condition="'$(RestoreGraphProjectInput)' != '' And '$(FailSharedRestore)' == 'true'">
+                              <Error Text="Shared restore failed." />
+                            </Target>
+                            <Target Name="LogRestoreStart" BeforeTargets="Restore">
+                              <WriteLinesToFile File="$(MSBuildThisFileDirectory)$(MSBuildProjectName).restore.log" Lines="$([System.DateTime]::UtcNow.Ticks)" />
+                            </Target>
+                            <Target Name="LogRestoreEnd" AfterTargets="Restore">
+                              <WriteLinesToFile File="$(MSBuildThisFileDirectory)$(MSBuildProjectName).restore.log" Lines="$([System.DateTime]::UtcNow.Ticks)" />
+                            </Target>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: directory, path2: "Directory.Build.props"),
+                contents: $"<Project><PropertyGroup><FailSharedRestore>{(sharedRestoreFails ? "true" : "false")}</FailSharedRestore></PropertyGroup></Project>");
+            string[] names = ["First", "Second", "Third", "Fourth"];
+            foreach (var name in names)
+            {
+                Directory.CreateDirectory(path: Path.Combine(path1: directory, path2: name));
+                await File.WriteAllTextAsync(
+                    path: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"),
+                    contents: "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+            }
+
+            IProjectWorkspaceLoader loader = new MsBuildProjectLoader();
+            var session = loader.CreateSession();
+
+            var results = await Task.WhenAll(
+                tasks: names.Select(
+                    selector: name => session.LoadAsync(
+                        project: new ProjectContext(ProjectPath: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"), WorkspacePath: directory),
+                        cancellationToken: CancellationToken.None)));
+
+            results.Should().AllSatisfy(expected: result => result.Diagnostics.Should().BeEmpty());
+            names.Should().AllSatisfy(expected: name => File.Exists(path: Path.Combine(path1: directory, path2: name, path3: "obj", path4: "project.assets.json")).Should().BeTrue());
+            var restores = new List<long[]>();
+            foreach (var file in Directory.GetFiles(path: directory, searchPattern: "*.restore.log"))
+            {
+                var ticks = (await File.ReadAllLinesAsync(path: file)).Select(selector: line => long.Parse(s: line, provider: CultureInfo.InvariantCulture));
+                restores.AddRange(collection: ticks.Chunk(size: 2));
+            }
+
+            if (sharedRestoreFails)
+            {
+                restores.Should().HaveCount(expected: names.Length);
+            }
+            else
+            {
+                restores.Count.Should().BeLessThan(expected: names.Length);
+            }
+
+            restores.Should().AllSatisfy(expected: restore => restores.Should().NotContain(predicate: other => other[0] > restore[0] && other[0] < restore[1]));
         }
         finally
         {
