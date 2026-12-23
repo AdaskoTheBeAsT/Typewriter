@@ -18,7 +18,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         ArgumentNullException.ThrowIfNull(argument: project);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return Task.FromResult(result: LoadCore(project: project, cancellationToken: cancellationToken));
+        return Task.FromResult(result: LoadCore(project: project, restore: true, cancellationToken: cancellationToken));
     }
 
     internal static bool IsInAnyDirectory(
@@ -48,6 +48,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
     private static ProjectLoadResult LoadCore(
         ProjectContext project,
+        bool restore,
         CancellationToken cancellationToken,
         LoadSession? session = null)
     {
@@ -59,7 +60,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 message: $"Project file does not exist: {projectPath}.");
         }
 
-        var state = new LoadState(projectPath: projectPath);
+        var state = new LoadState(projectPath: projectPath, restore: restore);
         try
         {
             var workspacePath = Path.GetFullPath(path: project.WorkspacePath);
@@ -136,7 +137,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions();
+        var environmentOptions = CreateEnvironmentOptions(restore: state.Restore);
         var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
             ? analyzer.Build(environmentOptions: environmentOptions)
             : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
@@ -411,9 +412,12 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         path.EndsWith(value: ".sln", comparisonType: StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(value: ".slnx", comparisonType: StringComparison.OrdinalIgnoreCase);
 
-    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions()
+    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions(bool restore)
     {
-        var environmentOptions = new global::Buildalyzer.Environment.EnvironmentOptions();
+        var environmentOptions = new global::Buildalyzer.Environment.EnvironmentOptions
+        {
+            Restore = restore,
+        };
         environmentOptions.Arguments.Add(item: "/nodeReuse:false");
         environmentOptions.GlobalProperties[key: CreateSatelliteAssembliesDependsOnPropertyName] = string.Empty;
         environmentOptions.GlobalProperties[key: PrepareForRunDependsOnPropertyName] = string.Empty;
@@ -523,44 +527,174 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
     internal sealed class LoadSession : IProjectWorkspaceLoader
     {
+        private static readonly int MaxConcurrentLoads = Math.Clamp(value: Environment.ProcessorCount, min: 1, max: 8);
+        private static readonly SemaphoreSlim Concurrency = new(initialCount: MaxConcurrentLoads, maxCount: MaxConcurrentLoads);
+        private static readonly SemaphoreSlim RestoreGate = new(initialCount: 1, maxCount: 1);
         private readonly Lock _sync = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _restoreCovered = new(comparer: PathComparer);
+        private readonly List<(string ProjectPath, string WorkspacePath)> _restorePending = [];
         private string? _workspacePath;
         private global::Buildalyzer.AnalyzerManager? _manager;
 
-        public Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
+        public async Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(argument: project);
             cancellationToken.ThrowIfCancellationRequested();
+            var projectPath = Path.GetFullPath(path: project.ProjectPath);
+
+            // Restore already covered the project references of every project loaded before.
+            if (_restoreCovered.ContainsKey(key: projectPath))
+            {
+                return await LoadAsync(project: project, restore: false, cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+            }
+
+            var workspacePath = Path.GetFullPath(path: project.WorkspacePath);
             lock (_sync)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                return Task.FromResult(result: LoadCore(project: project, cancellationToken: cancellationToken, session: this));
+                _restorePending.Add(item: (projectPath, workspacePath));
             }
+
+            // Lets loads requested together register before the first of them restores.
+            await Task.CompletedTask.ConfigureAwait(options: ConfigureAwaitOptions.ForceYielding);
+
+            // Concurrent restores write the same obj files of shared project references.
+            await RestoreGate.WaitAsync(cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+            try
+            {
+                string[] pending;
+                lock (_sync)
+                {
+                    _restorePending.RemoveAll(match: other => _restoreCovered.ContainsKey(key: other.ProjectPath));
+                    pending = _restorePending
+                        .Where(predicate: other => PathComparer.Equals(x: other.WorkspacePath, y: workspacePath))
+                        .Select(selector: other => other.ProjectPath)
+                        .ToArray();
+                    _restorePending.RemoveAll(match: other => PathComparer.Equals(x: other.WorkspacePath, y: workspacePath));
+                }
+
+                // One restore for all waiting projects lets them load in parallel afterwards.
+                if (pending.Length > 1 && await RestoreAsync(project: project, projectPaths: pending, cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false))
+                {
+                    foreach (var path in pending)
+                    {
+                        _restoreCovered.TryAdd(key: path, value: 0);
+                    }
+                }
+
+                if (!_restoreCovered.ContainsKey(key: projectPath))
+                {
+                    return await LoadAsync(project: project, restore: true, cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+                }
+            }
+            finally
+            {
+                RestoreGate.Release();
+            }
+
+            return await LoadAsync(project: project, restore: false, cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
         }
 
         public global::Buildalyzer.AnalyzerManager GetManager(string workspacePath)
         {
-            if (_manager is null || !PathComparer.Equals(x: _workspacePath, y: workspacePath))
+            lock (_sync)
             {
-                // Keep at most one workspace, and never reuse across metadata requests.
-                var manager = CreateAnalyzerManager(workspacePath: workspacePath);
-                _workspacePath = workspacePath;
-                _manager = manager;
-            }
+                if (_manager is null || !PathComparer.Equals(x: _workspacePath, y: workspacePath))
+                {
+                    // Keep at most one workspace, and never reuse across metadata requests.
+                    var manager = CreateAnalyzerManager(workspacePath: workspacePath);
+                    _workspacePath = workspacePath;
+                    _manager = manager;
+                }
 
-            return _manager;
+                return _manager;
+            }
+        }
+
+        private static bool RequiresFrameworkMsBuild(global::Buildalyzer.Construction.IProjectFile projectFile) =>
+            projectFile.RequiresNetFramework
+            || (projectFile.TargetFrameworks.Length > 0 && projectFile.TargetFrameworks.All(predicate: IsNetFramework));
+
+        private static bool IsNetFramework(string targetFramework) =>
+            targetFramework.StartsWith(value: "net", comparisonType: StringComparison.OrdinalIgnoreCase)
+            && targetFramework[3..].All(predicate: char.IsAsciiDigit);
+
+        private Task<bool> RestoreAsync(ProjectContext project, IReadOnlyList<string> projectPaths, CancellationToken cancellationToken) =>
+            Task.Factory.StartNew(
+                function: () => RestoreProjects(project: project, projectPaths: projectPaths),
+                cancellationToken: cancellationToken,
+                creationOptions: TaskCreationOptions.LongRunning,
+                scheduler: TaskScheduler.Default);
+
+        private async Task<ProjectLoadResult> LoadAsync(ProjectContext project, bool restore, CancellationToken cancellationToken)
+        {
+            await Concurrency.WaitAsync(cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+            try
+            {
+                var result = await Task.Factory.StartNew(
+                    function: () => LoadCore(project: project, restore: restore, cancellationToken: cancellationToken, session: this),
+                    cancellationToken: cancellationToken,
+                    creationOptions: TaskCreationOptions.LongRunning,
+                    scheduler: TaskScheduler.Default).ConfigureAwait(continueOnCapturedContext: false);
+                if (!result.Diagnostics.Any(predicate: diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+                {
+                    foreach (var reference in result.ProjectReferences)
+                    {
+                        _restoreCovered.TryAdd(key: Path.GetFullPath(path: reference), value: 0);
+                    }
+                }
+
+                return result;
+            }
+            finally
+            {
+                Concurrency.Release();
+            }
+        }
+
+        private bool RestoreProjects(ProjectContext project, IReadOnlyList<string> projectPaths)
+        {
+            try
+            {
+                var workspacePath = Path.GetFullPath(path: project.WorkspacePath);
+                var manager = GetManager(workspacePath: workspacePath);
+
+                // Restoring a .NET Framework project with the MSBuild of the .NET SDK loses its default runtime identifiers.
+                var analyzer = projectPaths
+                    .Select(selector: path => manager.GetProject(projectFilePath: path))
+                    .MaxBy(keySelector: candidate => candidate is not null && RequiresFrameworkMsBuild(projectFile: candidate.ProjectFile));
+                if (analyzer is null)
+                {
+                    return false;
+                }
+
+                ApplyGlobalProperties(analyzer: analyzer, properties: CreateSolutionProperties(workspacePath: workspacePath));
+                var environmentOptions = CreateEnvironmentOptions(restore: false);
+                environmentOptions.TargetsToBuild.Clear();
+                environmentOptions.TargetsToBuild.Add(item: "Restore");
+
+                // Buildalyzer escapes the semicolons of a global property, which would turn the list into one path.
+                environmentOptions.EnvironmentVariables[key: "RestoreGraphProjectInput"] = string.Join(separator: ';', values: projectPaths);
+                return analyzer.Build(environmentOptions: environmentOptions).OverallSuccess;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return false;
+            }
         }
     }
 
     private sealed class LoadState
     {
-        public LoadState(string projectPath)
+        public LoadState(string projectPath, bool restore)
         {
             ProjectPath = projectPath;
             ProjectDirectory = Path.GetDirectoryName(path: projectPath) ?? Environment.CurrentDirectory;
+            Restore = restore;
         }
 
         public string ProjectPath { get; }
+
+        public bool Restore { get; }
 
         public string ProjectDirectory { get; set; }
 
