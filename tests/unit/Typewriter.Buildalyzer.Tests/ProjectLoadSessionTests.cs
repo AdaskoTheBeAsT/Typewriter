@@ -7,6 +7,8 @@ namespace Typewriter.Buildalyzer.Tests;
 
 public sealed class ProjectLoadSessionTests
 {
+    private const string ProjectExtension = ".csproj";
+
     [Fact]
     public async Task SessionReusesOnlyItsWorkspaceAndFreshSessionRereadsProjectShape()
     {
@@ -82,7 +84,7 @@ public sealed class ProjectLoadSessionTests
                 Directory.CreateDirectory(path: Path.Combine(path1: directory, path2: name));
                 await File.WriteAllTextAsync(path: Path.Combine(path1: directory, path2: name, path3: "Model.cs"), contents: "public class Model { }");
                 await File.WriteAllTextAsync(
-                    path: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"),
+                    path: Path.Combine(path1: directory, path2: name, path3: name + ProjectExtension),
                     contents: "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
             }
 
@@ -111,7 +113,7 @@ public sealed class ProjectLoadSessionTests
             var results = await Task.WhenAll(
                 tasks: names.Select(
                     selector: name => session.LoadAsync(
-                        project: new ProjectContext(ProjectPath: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"), WorkspacePath: directory),
+                        project: new ProjectContext(ProjectPath: Path.Combine(path1: directory, path2: name, path3: name + ProjectExtension), WorkspacePath: directory),
                         cancellationToken: CancellationToken.None)));
 
             results.Should().AllSatisfy(expected: result => result.Diagnostics.Should().BeEmpty());
@@ -156,7 +158,7 @@ public sealed class ProjectLoadSessionTests
             {
                 Directory.CreateDirectory(path: Path.Combine(path1: directory, path2: name));
                 await File.WriteAllTextAsync(
-                    path: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"),
+                    path: Path.Combine(path1: directory, path2: name, path3: name + ProjectExtension),
                     contents: "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
             }
 
@@ -166,7 +168,7 @@ public sealed class ProjectLoadSessionTests
             var results = await Task.WhenAll(
                 tasks: names.Select(
                     selector: name => session.LoadAsync(
-                        project: new ProjectContext(ProjectPath: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"), WorkspacePath: directory),
+                        project: new ProjectContext(ProjectPath: Path.Combine(path1: directory, path2: name, path3: name + ProjectExtension), WorkspacePath: directory),
                         cancellationToken: CancellationToken.None)));
 
             results.Should().AllSatisfy(expected: result => result.Diagnostics.Should().BeEmpty());
