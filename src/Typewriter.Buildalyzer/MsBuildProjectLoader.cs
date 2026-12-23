@@ -60,7 +60,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 message: $"Project file does not exist: {projectPath}.");
         }
 
-        var state = new LoadState(projectPath: projectPath);
+        var state = new LoadState(projectPath: projectPath, restore: restore);
         try
         {
             var workspacePath = Path.GetFullPath(path: project.WorkspacePath);
@@ -71,7 +71,6 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 projectPath: projectPath,
                 requestedTargetFramework: project.TargetFramework,
                 isRootProject: true,
-                restore: restore,
                 state: state,
                 solutionProperties: solutionProperties,
                 cancellationToken: cancellationToken);
@@ -97,7 +96,6 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         string projectPath,
         string? requestedTargetFramework,
         bool isRootProject,
-        bool restore,
         LoadState state,
         IReadOnlyDictionary<string, string> solutionProperties,
         CancellationToken cancellationToken)
@@ -139,7 +137,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions(restore: restore);
+        var environmentOptions = CreateEnvironmentOptions(restore: state.Restore);
         var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
             ? analyzer.Build(environmentOptions: environmentOptions)
             : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
@@ -674,13 +672,16 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
     private sealed class LoadState
     {
-        public LoadState(string projectPath)
+        public LoadState(string projectPath, bool restore)
         {
             ProjectPath = projectPath;
             ProjectDirectory = Path.GetDirectoryName(path: projectPath) ?? Environment.CurrentDirectory;
+            Restore = restore;
         }
 
         public string ProjectPath { get; }
+
+        public bool Restore { get; }
 
         public string ProjectDirectory { get; set; }
 

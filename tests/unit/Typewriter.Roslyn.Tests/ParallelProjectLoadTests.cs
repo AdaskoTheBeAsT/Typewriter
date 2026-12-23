@@ -9,6 +9,11 @@ namespace Typewriter.Roslyn.Tests;
 [Collection("Roslyn metadata cache")]
 public sealed class ParallelProjectLoadTests
 {
+    private const string App = "App";
+    private const string Left = "Left";
+    private const string Right = "Right";
+    private const string Shared = "Shared";
+
     [Fact]
     public async Task GetMetadataLoadsSiblingReferencesConcurrentlyAndSharedReferencesOnce()
     {
@@ -18,7 +23,7 @@ public sealed class ParallelProjectLoadTests
         var metadata = await workspace.Provider.GetMetadataAsync(project: workspace.Context, cancellationToken: CancellationToken.None);
 
         metadata.Diagnostics.Should().BeEmpty();
-        metadata.Types.Select(selector: type => type.Name).Should().BeEquivalentTo("App", "Left", "Right", "Shared");
+        metadata.Types.Select(selector: type => type.Name).Should().BeEquivalentTo(App, Left, Right, Shared);
         workspace.LoadCounts.Values.Should().AllSatisfy(expected: count => count.Should().Be(expected: 1));
         workspace.LoadCounts.Should().HaveCount(expected: 4);
     }
@@ -36,7 +41,7 @@ public sealed class ParallelProjectLoadTests
         {
             CSharpProjectMetadataProvider.ClearCachesForTests();
             Directory.CreateDirectory(path: _directory);
-            Context = new ProjectContext(ProjectPath: GetProjectPath(name: "App"), WorkspacePath: _directory);
+            Context = new ProjectContext(ProjectPath: GetProjectPath(name: App), WorkspacePath: _directory);
             Provider = new CSharpProjectMetadataProvider(projectLoader: this);
         }
 
@@ -50,22 +55,22 @@ public sealed class ParallelProjectLoadTests
 
         public async Task CreateAsync()
         {
-            await AddProjectAsync(name: "Shared", references: []);
-            await AddProjectAsync(name: "Left", references: ["Shared"]);
-            await AddProjectAsync(name: "Right", references: ["Shared"]);
-            await AddProjectAsync(name: "App", references: ["Left", "Right"]);
+            await AddProjectAsync(name: Shared, references: []);
+            await AddProjectAsync(name: Left, references: [Shared]);
+            await AddProjectAsync(name: Right, references: [Shared]);
+            await AddProjectAsync(name: App, references: [Left, Right]);
         }
 
         public async Task<ProjectLoadResult> LoadAsync(ProjectContext project, CancellationToken cancellationToken)
         {
             LoadCounts.AddOrUpdate(key: project.ProjectPath, addValue: 1, updateValueFactory: (_, count) => count + 1);
             var name = Path.GetFileNameWithoutExtension(path: project.ProjectPath);
-            if (string.Equals(a: name, b: "Left", comparisonType: StringComparison.Ordinal))
+            if (string.Equals(a: name, b: Left, comparisonType: StringComparison.Ordinal))
             {
                 _leftStarted.TrySetResult();
                 await _rightStarted.Task.WaitAsync(timeout: TimeSpan.FromSeconds(value: 10), cancellationToken: cancellationToken);
             }
-            else if (string.Equals(a: name, b: "Right", comparisonType: StringComparison.Ordinal))
+            else if (string.Equals(a: name, b: Right, comparisonType: StringComparison.Ordinal))
             {
                 _rightStarted.TrySetResult();
                 await _leftStarted.Task.WaitAsync(timeout: TimeSpan.FromSeconds(value: 10), cancellationToken: cancellationToken);
