@@ -7,6 +7,8 @@ namespace Typewriter.Buildalyzer.Tests;
 
 public sealed class BuildEnvironmentCacheTests : IDisposable
 {
+    private const string TargetFramework = "net10.0";
+    private const string SecondProject = "Second";
     private readonly string _directory = Path.Combine(path1: Path.GetTempPath(), path2: "Typewriter.Environments-" + Guid.NewGuid().ToString(format: "N"));
     private readonly BuildEnvironmentCache _environments = new();
     private readonly AnalyzerManager _manager = new();
@@ -21,8 +23,8 @@ public sealed class BuildEnvironmentCacheTests : IDisposable
     [Fact]
     public async Task ProjectsWithTheSameTargetFrameworkShareAnEnvironment()
     {
-        var first = await GetEnvironmentAsync(name: "First", targetFramework: "net10.0");
-        var second = await GetEnvironmentAsync(name: "Second", targetFramework: "net10.0");
+        var first = await GetEnvironmentAsync(name: "First", targetFramework: TargetFramework);
+        var second = await GetEnvironmentAsync(name: SecondProject, targetFramework: TargetFramework);
         var other = await GetEnvironmentAsync(name: "Other", targetFramework: "netstandard2.0");
 
         second.Should().BeSameAs(first);
@@ -32,10 +34,10 @@ public sealed class BuildEnvironmentCacheTests : IDisposable
     [Fact]
     public async Task ProjectsWithDifferentGlobalJsonFilesDoNotShareAnEnvironment()
     {
-        var first = await GetEnvironmentAsync(name: "First", targetFramework: "net10.0");
-        Directory.CreateDirectory(path: Path.Combine(path1: _directory, path2: "Second"));
-        await File.WriteAllTextAsync(path: Path.Combine(path1: _directory, path2: "Second", path3: "global.json"), contents: "{}");
-        var second = await GetEnvironmentAsync(name: "Second", targetFramework: "net10.0");
+        var first = await GetEnvironmentAsync(name: "First", targetFramework: TargetFramework);
+        Directory.CreateDirectory(path: Path.Combine(path1: _directory, path2: SecondProject));
+        await File.WriteAllTextAsync(path: Path.Combine(path1: _directory, path2: SecondProject, path3: "global.json"), contents: "{}");
+        var second = await GetEnvironmentAsync(name: SecondProject, targetFramework: TargetFramework);
 
         second.Should().NotBeSameAs(first);
     }
