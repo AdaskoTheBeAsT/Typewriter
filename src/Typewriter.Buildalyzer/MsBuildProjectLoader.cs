@@ -610,6 +610,14 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
             }
         }
 
+        private static bool RequiresFrameworkMsBuild(global::Buildalyzer.Construction.IProjectFile projectFile) =>
+            projectFile.RequiresNetFramework
+            || (projectFile.TargetFrameworks.Length > 0 && projectFile.TargetFrameworks.All(predicate: IsNetFramework));
+
+        private static bool IsNetFramework(string targetFramework) =>
+            targetFramework.StartsWith(value: "net", comparisonType: StringComparison.OrdinalIgnoreCase)
+            && targetFramework[3..].All(predicate: char.IsAsciiDigit);
+
         private Task<bool> RestoreAsync(ProjectContext project, IReadOnlyList<string> projectPaths, CancellationToken cancellationToken) =>
             Task.Factory.StartNew(
                 function: () => RestoreProjects(project: project, projectPaths: projectPaths),
@@ -648,7 +656,12 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
             try
             {
                 var workspacePath = Path.GetFullPath(path: project.WorkspacePath);
-                var analyzer = GetManager(workspacePath: workspacePath).GetProject(projectFilePath: Path.GetFullPath(path: project.ProjectPath));
+                var manager = GetManager(workspacePath: workspacePath);
+
+                // Restoring a .NET Framework project with the MSBuild of the .NET SDK loses its default runtime identifiers.
+                var analyzer = projectPaths
+                    .Select(selector: path => manager.GetProject(projectFilePath: path))
+                    .MaxBy(keySelector: candidate => candidate is not null && RequiresFrameworkMsBuild(projectFile: candidate.ProjectFile));
                 if (analyzer is null)
                 {
                     return false;

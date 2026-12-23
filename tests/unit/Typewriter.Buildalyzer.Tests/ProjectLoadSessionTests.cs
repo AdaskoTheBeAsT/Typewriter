@@ -69,6 +69,61 @@ public sealed class ProjectLoadSessionTests
         }
     }
 
+    [Fact]
+    public async Task SharedRestoreKeepsRuntimeIdentifiersOfOldStyleProjects()
+    {
+        var directory = Path.Combine(path1: Path.GetTempPath(), path2: "Typewriter.Session-" + Guid.NewGuid().ToString(format: "N"));
+        Directory.CreateDirectory(path: directory);
+        try
+        {
+            string[] names = ["First", "Second", "Third", "Legacy"];
+            foreach (var name in names)
+            {
+                Directory.CreateDirectory(path: Path.Combine(path1: directory, path2: name));
+                await File.WriteAllTextAsync(path: Path.Combine(path1: directory, path2: name, path3: "Model.cs"), contents: "public class Model { }");
+                await File.WriteAllTextAsync(
+                    path: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"),
+                    contents: "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+            }
+
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: directory, path2: "Legacy", path3: "Legacy.csproj"),
+                contents: """
+                          <?xml version="1.0" encoding="utf-8"?>
+                          <Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+                            <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" />
+                            <PropertyGroup>
+                              <OutputType>Library</OutputType>
+                              <AssemblyName>Legacy</AssemblyName>
+                              <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+                              <OutputPath>bin\</OutputPath>
+                              <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+                            </PropertyGroup>
+                            <ItemGroup>
+                              <Compile Include="Model.cs" />
+                            </ItemGroup>
+                            <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+                          </Project>
+                          """);
+            IProjectWorkspaceLoader loader = new MsBuildProjectLoader();
+            var session = loader.CreateSession();
+
+            var results = await Task.WhenAll(
+                tasks: names.Select(
+                    selector: name => session.LoadAsync(
+                        project: new ProjectContext(ProjectPath: Path.Combine(path1: directory, path2: name, path3: name + ".csproj"), WorkspacePath: directory),
+                        cancellationToken: CancellationToken.None)));
+
+            results.Should().AllSatisfy(expected: result => result.Diagnostics.Should().BeEmpty());
+            var assets = await File.ReadAllTextAsync(path: Path.Combine(path1: directory, path2: "Legacy", path3: "obj", path4: "project.assets.json"));
+            assets.Should().Contain(".NETFramework,Version=v4.8/win-x64");
+        }
+        finally
+        {
+            Directory.Delete(path: directory, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
