@@ -199,7 +199,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
             state.AssemblyName = result.GetProperty(name: "AssemblyName");
             state.NullableEnabled = IsEnabled(value: result.GetProperty(name: "Nullable"));
             state.ImplicitUsingsEnabled = IsEnabled(value: result.GetProperty(name: "ImplicitUsings"));
-            state.GlobalUsings.UnionWith(other: GetImplicitUsings(enabled: state.ImplicitUsingsEnabled));
+            state.GlobalUsings.UnionWith(other: GetImplicitUsings(enabled: state.ImplicitUsingsEnabled, result: result));
             state.PreprocessorSymbols.UnionWith(other: result.PreprocessorSymbols);
         }
 
@@ -623,11 +623,22 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                     Code: "TW0003"),
             ]);
 
-    private static IEnumerable<string> GetImplicitUsings(bool enabled)
+    private static string[] GetImplicitUsings(
+        bool enabled,
+        global::Buildalyzer.IAnalyzerResult result)
     {
         if (!enabled)
         {
             return [];
+        }
+
+        if (result.Items.TryGetValue(key: "Using", value: out var usingItems))
+        {
+            return usingItems
+                .Where(predicate: item => !item.Metadata.TryGetValue(key: "Alias", value: out var alias) || string.IsNullOrWhiteSpace(value: alias))
+                .Where(predicate: item => !item.Metadata.TryGetValue(key: "Static", value: out var isStatic) || !IsEnabled(value: isStatic))
+                .Select(selector: item => item.ItemSpec)
+                .ToArray();
         }
 
 #pragma warning disable CC0021 // Use nameof
