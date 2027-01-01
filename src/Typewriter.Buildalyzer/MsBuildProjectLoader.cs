@@ -1,10 +1,12 @@
 using Microsoft.Build.Framework;
+using NuGet.Frameworks;
 using Typewriter.Abstractions;
 
 namespace Typewriter.Buildalyzer;
 
 public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 {
+    private const string BuildDependsOnPropertyName = "BuildDependsOn";
     private const string CreateSatelliteAssembliesDependsOnPropertyName = "CreateSatelliteAssembliesDependsOn";
     private const string PrepareForRunDependsOnPropertyName = "PrepareForRunDependsOn";
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
@@ -134,12 +136,21 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
             return;
         }
 
+        var buildTargetFramework = ResolveBuildTargetFramework(
+            projectFile: analyzer.ProjectFile,
+            requestedTargetFramework: requestedTargetFramework);
+
         ApplyGlobalProperties(analyzer: analyzer, properties: solutionProperties);
 
-        var environmentOptions = CreateEnvironmentOptions();
-        var results = string.IsNullOrWhiteSpace(value: requestedTargetFramework)
-            ? analyzer.Build(environmentOptions: environmentOptions)
-            : analyzer.Build(targetFramework: requestedTargetFramework, environmentOptions: environmentOptions);
+        var isInnerBuild = !string.IsNullOrWhiteSpace(value: buildTargetFramework) || !analyzer.ProjectFile.IsMultiTargeted;
+        var results = BuildProject(analyzer: analyzer, targetFramework: buildTargetFramework, isInnerBuild: isInnerBuild);
+
+        // ProjectFile inspects raw XML without evaluating conditions or imports, so only MSBuild can tell whether the project is multi-targeted.
+        if (isInnerBuild && string.IsNullOrWhiteSpace(value: buildTargetFramework) && IsMissingCompileTarget(results: results))
+        {
+            results = BuildProject(analyzer: analyzer, targetFramework: buildTargetFramework, isInnerBuild: false);
+        }
+
         var result = SelectResult(results: results, requestedTargetFramework: requestedTargetFramework);
         if (result is null)
         {
@@ -185,6 +196,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         {
             state.ProjectDirectory = Path.GetDirectoryName(path: result.ProjectFilePath) ?? Environment.CurrentDirectory;
             state.TargetFramework = result.TargetFramework;
+            state.AssemblyName = result.GetProperty(name: "AssemblyName");
             state.NullableEnabled = IsEnabled(value: result.GetProperty(name: "Nullable"));
             state.ImplicitUsingsEnabled = IsEnabled(value: result.GetProperty(name: "ImplicitUsings"));
             state.GlobalUsings.UnionWith(other: GetImplicitUsings(enabled: state.ImplicitUsingsEnabled, result: result));
@@ -238,19 +250,160 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         }
     }
 
+    private static string? ResolveBuildTargetFramework(
+        global::Buildalyzer.Construction.IProjectFile projectFile,
+        string? requestedTargetFramework)
+    {
+        if (string.IsNullOrWhiteSpace(value: requestedTargetFramework))
+        {
+            return null;
+        }
+
+        var declaredTargetFrameworks = projectFile.TargetFrameworks;
+        if (declaredTargetFrameworks.Length == 0)
+        {
+            return null;
+        }
+
+        var exactMatch = declaredTargetFrameworks.FirstOrDefault(
+            predicate: targetFramework => string.Equals(
+                a: targetFramework,
+                b: requestedTargetFramework,
+                comparisonType: StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(value: exactMatch))
+        {
+            return exactMatch;
+        }
+
+        if (projectFile.IsMultiTargeted && AreConcreteTargetFrameworks(targetFrameworks: declaredTargetFrameworks))
+        {
+            return SelectNearestTargetFramework(
+                requestedTargetFramework: requestedTargetFramework,
+                candidateTargetFrameworks: declaredTargetFrameworks);
+        }
+
+        return null;
+    }
+
+    private static bool AreConcreteTargetFrameworks(IEnumerable<string> targetFrameworks) =>
+        targetFrameworks.All(
+            predicate: targetFramework =>
+                !string.IsNullOrWhiteSpace(value: targetFramework)
+                && !targetFramework.Contains(value: "$(", comparisonType: StringComparison.Ordinal)
+                && !targetFramework.Contains(value: "@(", comparisonType: StringComparison.Ordinal)
+                && !targetFramework.Contains(value: "%(", comparisonType: StringComparison.Ordinal));
+
+    private static string? SelectNearestTargetFramework(
+        string requestedTargetFramework,
+        IEnumerable<string> candidateTargetFrameworks)
+    {
+        var requested = NuGetFramework.Parse(folderName: requestedTargetFramework);
+        if (requested.IsUnsupported)
+        {
+            return null;
+        }
+
+        var parsedCandidates = new List<(string Raw, NuGetFramework Parsed)>();
+        foreach (var candidate in candidateTargetFrameworks)
+        {
+            if (string.IsNullOrWhiteSpace(value: candidate))
+            {
+                continue;
+            }
+
+            var parsed = NuGetFramework.Parse(folderName: candidate);
+            if (!parsed.IsUnsupported)
+            {
+                parsedCandidates.Add(item: (candidate, parsed));
+            }
+        }
+
+        if (parsedCandidates.Count == 0)
+        {
+            return null;
+        }
+
+        var nearest = new FrameworkReducer().GetNearest(
+            framework: requested,
+            possibleFrameworks: parsedCandidates.Select(selector: candidate => candidate.Parsed));
+        if (nearest is null)
+        {
+            return null;
+        }
+
+        return parsedCandidates
+            .FirstOrDefault(predicate: candidate => candidate.Parsed.Equals(other: nearest))
+            .Raw;
+    }
+
     private static global::Buildalyzer.IAnalyzerResult? SelectResult(
         global::Buildalyzer.IAnalyzerResults results,
         string? requestedTargetFramework)
     {
-        if (!string.IsNullOrWhiteSpace(value: requestedTargetFramework)
-            && results.TryGetTargetFramework(targetFramework: requestedTargetFramework, result: out var requestedResult))
+        if (!string.IsNullOrWhiteSpace(value: requestedTargetFramework))
         {
-            return requestedResult;
+            if (results.TryGetTargetFramework(targetFramework: requestedTargetFramework, result: out var requestedResult))
+            {
+                return requestedResult;
+            }
+
+            var candidateResults = results.Results
+                .Where(predicate: result => !string.IsNullOrWhiteSpace(value: result.TargetFramework))
+                .ToArray();
+            var exactMatch = candidateResults.FirstOrDefault(
+                predicate: result => string.Equals(
+                    a: result.TargetFramework,
+                    b: requestedTargetFramework,
+                    comparisonType: StringComparison.OrdinalIgnoreCase));
+            if (exactMatch is not null)
+            {
+                return exactMatch;
+            }
+
+            var succeededCandidates = candidateResults
+                .Where(predicate: result => result.Succeeded && result.SourceFiles.Length > 0)
+                .ToArray();
+            var nearestPool = succeededCandidates.Length > 0 ? succeededCandidates : candidateResults;
+            var nearestTargetFramework = SelectNearestTargetFramework(
+                requestedTargetFramework: requestedTargetFramework,
+                candidateTargetFrameworks: nearestPool.Select(selector: result => result.TargetFramework));
+            if (!string.IsNullOrWhiteSpace(value: nearestTargetFramework))
+            {
+                var nearestResult = nearestPool.FirstOrDefault(
+                    predicate: result => string.Equals(
+                        a: result.TargetFramework,
+                        b: nearestTargetFramework,
+                        comparisonType: StringComparison.OrdinalIgnoreCase));
+                if (nearestResult is not null)
+                {
+                    return nearestResult;
+                }
+            }
         }
 
         return results.Results.FirstOrDefault(predicate: result => result.Succeeded && result.SourceFiles.Length > 0)
             ?? results.Results.FirstOrDefault();
     }
+
+    private static global::Buildalyzer.IAnalyzerResults BuildProject(
+        global::Buildalyzer.IProjectAnalyzer analyzer,
+        string? targetFramework,
+        bool isInnerBuild)
+    {
+        var environmentOptions = CreateEnvironmentOptions(isInnerBuild: isInnerBuild);
+        return string.IsNullOrWhiteSpace(value: targetFramework)
+            ? analyzer.Build(environmentOptions: environmentOptions)
+            : analyzer.Build(targetFramework: targetFramework, environmentOptions: environmentOptions);
+    }
+
+    private static bool IsMissingCompileTarget(global::Buildalyzer.IAnalyzerResults results) =>
+        results.BuildEventArguments
+            .OfType<BuildErrorEventArgs>()
+            .Any(
+                predicate: error =>
+                    string.Equals(a: error.Code, b: "MSB4057", comparisonType: StringComparison.Ordinal)
+                    && error.LineNumber == 0
+                    && (error.Message?.Contains(value: "Compile", comparisonType: StringComparison.Ordinal) ?? false));
 
     private static IReadOnlyList<GenerationDiagnostic> CreateBuildErrorDiagnostics(
         global::Buildalyzer.IAnalyzerResults results,
@@ -411,7 +564,7 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         path.EndsWith(value: ".sln", comparisonType: StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(value: ".slnx", comparisonType: StringComparison.OrdinalIgnoreCase);
 
-    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions()
+    private static global::Buildalyzer.Environment.EnvironmentOptions CreateEnvironmentOptions(bool isInnerBuild)
     {
         var environmentOptions = new global::Buildalyzer.Environment.EnvironmentOptions();
         environmentOptions.Arguments.Add(item: "/nodeReuse:false");
@@ -419,6 +572,25 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         environmentOptions.GlobalProperties[key: PrepareForRunDependsOnPropertyName] = string.Empty;
         environmentOptions.GlobalProperties[key: "UseSharedCompilation"] = "false";
         environmentOptions.EnvironmentVariables[key: "MSBUILDDISABLENODEREUSE"] = "1";
+
+        // Clean and IncrementalClean delete build outputs; NonExistentFile still forces CoreCompile.
+        environmentOptions.TargetsToBuild.Clear();
+        if (isInnerBuild)
+        {
+            environmentOptions.TargetsToBuild.Add(item: "Compile");
+        }
+        else
+        {
+            // The outer build of a multi-targeted project has no Compile target.
+            environmentOptions.TargetsToBuild.Add(item: "Build");
+            environmentOptions.GlobalProperties[key: "InnerTargets"] = "Compile";
+
+            // A conditional <TargetFrameworks> can evaluate to a single-targeted build where
+            // Build ignores InnerTargets; reduce Build to Compile so IncrementalClean does not run.
+            environmentOptions.GlobalProperties[key: BuildDependsOnPropertyName] = "Compile";
+        }
+
+        environmentOptions.GlobalProperties[key: "NonExistentFile"] = Path.Combine(path1: "__NonExistentSubDir__", path2: "__NonExistentFile__");
 
         return environmentOptions;
     }
@@ -577,6 +749,8 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 
         public string? TargetFramework { get; set; }
 
+        public string? AssemblyName { get; set; }
+
         public bool NullableEnabled { get; set; }
 
         public bool ImplicitUsingsEnabled { get; set; }
@@ -618,6 +792,9 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
                 AnalyzerReferences: AnalyzerReferences.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
                 AdditionalFiles: AdditionalFiles.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
                 AnalyzerConfigFiles: AnalyzerConfigFiles.Order(comparer: StringComparer.OrdinalIgnoreCase).ToArray(),
-                Diagnostics: Diagnostics.ToArray());
+                Diagnostics: Diagnostics.ToArray())
+            {
+                AssemblyName = AssemblyName,
+            };
     }
 }
