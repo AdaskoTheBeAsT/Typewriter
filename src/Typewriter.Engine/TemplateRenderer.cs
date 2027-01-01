@@ -106,7 +106,8 @@ public sealed class TemplateRenderer
             IsSingleFileMode: settings?.IsSingleFileMode == true,
             UsesOutputFilenameFactory: state.UsesOutputFilenameFactory,
             IncludedProjects: settings?.IncludedProjects ?? [],
-            IncludeInternals: state.IncludeInternalsGeneration);
+            IncludeInternals: state.IncludeInternalsGeneration,
+            IsCurrentProjectExcluded: settings?.IsCurrentProjectExcluded == true);
     }
 #pragma warning restore SA1204
 

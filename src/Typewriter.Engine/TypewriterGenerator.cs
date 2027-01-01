@@ -254,6 +254,39 @@ public sealed class TypewriterGenerator : ITypewriterGenerator
     private static bool RequiresIncludedProjectsInspection(TemplateDocument template) =>
         template.CodeBlocks.Any(predicate: block => block.Content.Contains(value: "IncludeProject", comparisonType: StringComparison.Ordinal));
 
+    private static bool RequiresCurrentProjectExclusionInspection(TemplateDocument template) =>
+        template.CodeBlocks.Any(predicate: block => block.Content.Contains(value: "ExcludeCurrentProject", comparisonType: StringComparison.Ordinal));
+
+    private static bool TryInspectTemplate(
+        TemplateDocument template,
+        ProjectMetadata project,
+        ProjectMetadataIndex? projectIndex,
+        TemplateRenderDefaults renderDefaults,
+        CompiledTemplateFactory? compiledTemplateFactory,
+        ICollection<GenerationDiagnostic> diagnostics,
+        out TemplateRenderInspection? inspection)
+    {
+        var inspectionDiagnostics = new List<GenerationDiagnostic>();
+        inspection = TemplateRenderer.InspectTemplate(
+            template: template,
+            metadata: project,
+            diagnostics: inspectionDiagnostics,
+            defaults: renderDefaults,
+            compiledTemplateFactory: compiledTemplateFactory,
+            metadataIndex: projectIndex);
+        if (!inspectionDiagnostics.Any(predicate: diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+        {
+            return true;
+        }
+
+        foreach (var inspectionDiagnostic in inspectionDiagnostics)
+        {
+            diagnostics.Add(item: inspectionDiagnostic);
+        }
+
+        return false;
+    }
+
     private static TemplateRenderResult ApplyLegacySourceOutputPath(
         SourceFileMetadata sourceFile,
         TemplateRenderResult renderResult,
@@ -521,30 +554,10 @@ public sealed class TypewriterGenerator : ITypewriterGenerator
             return;
         }
 
-        var metadataStopwatch = Stopwatch.StartNew();
-        var project = await _metadataProvider.GetMetadataAsync(
-            project: new ProjectContext(
-                ProjectPath: projectPath,
-                WorkspacePath: workspace.RootPath,
-                TargetFramework: request.Configuration.DefaultTargetFramework,
-                RunFullDiagnostics: request.Mode == GenerationMode.Validate)
-            {
-                PerformanceSink = performanceTrace.MetadataSink,
-            },
-            cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
-        performanceTrace.Add(stage: $"Metadata load ({Path.GetFileName(path: projectPath)})", elapsed: metadataStopwatch.Elapsed);
-        foreach (var diagnostic in project.Diagnostics)
-        {
-            diagnostics.Add(item: diagnostic);
-        }
-
-        if (project.Diagnostics.Any(predicate: diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
-        {
-            return;
-        }
-
-        var projectIndex = ProjectMetadataIndex.Create(metadata: project);
+        TemplateProjectContext? currentProject = null;
+        ProjectMetadata? emptyProject = null;
         var includedProjectCache = new Dictionary<string, TemplateProjectContext>(comparer: StringComparer.OrdinalIgnoreCase);
+        var excludedProjectCache = new Dictionary<string, TemplateProjectContext>(comparer: StringComparer.OrdinalIgnoreCase);
         IReadOnlyList<SourceFileRenderContext>? sourceFileRenderContexts = null;
         foreach (var templateFile in templates)
         {
@@ -570,42 +583,95 @@ public sealed class TypewriterGenerator : ITypewriterGenerator
                 }
 
                 TemplateRenderInspection? renderInspection = null;
-                if (RequiresSingleFileModeInspection(template: template)
-                    || RequiresIncludedProjectsInspection(template: template))
+                if (RequiresCurrentProjectExclusionInspection(template: template))
                 {
-                    var inspectionDiagnostics = new List<GenerationDiagnostic>();
-                    renderInspection = TemplateRenderer.InspectTemplate(
-                        template: template,
-                        metadata: project,
-                        diagnostics: inspectionDiagnostics,
-                        defaults: renderDefaults,
-                        compiledTemplateFactory: compiledTemplateFactory,
-                        metadataIndex: projectIndex);
-                    if (inspectionDiagnostics.Any(predicate: diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+                    emptyProject ??= new ProjectMetadata(ProjectPath: projectPath, SourceFiles: [], Types: [], Diagnostics: []);
+                    if (!TryInspectTemplate(
+                            template: template,
+                            project: emptyProject,
+                            projectIndex: null,
+                            renderDefaults: renderDefaults,
+                            compiledTemplateFactory: compiledTemplateFactory,
+                            diagnostics: diagnostics,
+                            inspection: out renderInspection))
                     {
-                        foreach (var inspectionDiagnostic in inspectionDiagnostics)
-                        {
-                            diagnostics.Add(item: inspectionDiagnostic);
-                        }
-
                         continue;
                     }
                 }
 
-                var templateProjectContext = new TemplateProjectContext(Metadata: project, Index: projectIndex);
-                if (renderInspection is not null && renderInspection.IncludedProjects.Count > 0)
+                TemplateProjectContext templateProjectContext;
+                if (renderInspection is { IsCurrentProjectExcluded: true, IncludedProjects.Count: > 0 })
                 {
                     templateProjectContext = await ResolveIncludedProjectsAsync(
                         request: request,
                         workspace: workspace,
                         template: template,
-                        project: project,
-                        projectIndex: projectIndex,
+                        project: emptyProject!,
+                        projectIndex: ProjectMetadataIndex.Create(metadata: emptyProject!),
                         includedProjectNames: renderInspection.IncludedProjects,
-                        includedProjectCache: includedProjectCache,
+                        includedProjectCache: excludedProjectCache,
                         diagnostics: diagnostics,
                         performanceTrace: performanceTrace,
                         cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+                }
+                else
+                {
+                    if (currentProject is null)
+                    {
+                        var metadataStopwatch = Stopwatch.StartNew();
+                        var project = await _metadataProvider.GetMetadataAsync(
+                            project: new ProjectContext(
+                                ProjectPath: projectPath,
+                                WorkspacePath: workspace.RootPath,
+                                TargetFramework: request.Configuration.DefaultTargetFramework,
+                                RunFullDiagnostics: request.Mode == GenerationMode.Validate)
+                            {
+                                PerformanceSink = performanceTrace.MetadataSink,
+                            },
+                            cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+                        performanceTrace.Add(stage: $"Metadata load ({Path.GetFileName(path: projectPath)})", elapsed: metadataStopwatch.Elapsed);
+                        foreach (var diagnostic in project.Diagnostics)
+                        {
+                            diagnostics.Add(item: diagnostic);
+                        }
+
+                        if (project.Diagnostics.Any(predicate: diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+                        {
+                            return;
+                        }
+
+                        currentProject = new TemplateProjectContext(Metadata: project, Index: ProjectMetadataIndex.Create(metadata: project));
+                    }
+
+                    if (renderInspection is null
+                        && (RequiresSingleFileModeInspection(template: template) || RequiresIncludedProjectsInspection(template: template))
+                        && !TryInspectTemplate(
+                            template: template,
+                            project: currentProject.Metadata,
+                            projectIndex: currentProject.Index,
+                            renderDefaults: renderDefaults,
+                            compiledTemplateFactory: compiledTemplateFactory,
+                            diagnostics: diagnostics,
+                            inspection: out renderInspection))
+                    {
+                        continue;
+                    }
+
+                    templateProjectContext = currentProject;
+                    if (renderInspection is not null && renderInspection.IncludedProjects.Count > 0)
+                    {
+                        templateProjectContext = await ResolveIncludedProjectsAsync(
+                            request: request,
+                            workspace: workspace,
+                            template: template,
+                            project: currentProject.Metadata,
+                            projectIndex: currentProject.Index,
+                            includedProjectNames: renderInspection.IncludedProjects,
+                            includedProjectCache: includedProjectCache,
+                            diagnostics: diagnostics,
+                            performanceTrace: performanceTrace,
+                            cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+                    }
                 }
 
                 var templateProject = templateProjectContext.Metadata;
@@ -618,9 +684,9 @@ public sealed class TypewriterGenerator : ITypewriterGenerator
                     }
 
                     IReadOnlyList<SourceFileRenderContext> renderContexts;
-                    if (ReferenceEquals(objA: templateProject, objB: project))
+                    if (ReferenceEquals(objA: templateProjectContext, objB: currentProject))
                     {
-                        sourceFileRenderContexts ??= CreateSourceFileRenderContexts(project: project, metadataIndex: projectIndex);
+                        sourceFileRenderContexts ??= CreateSourceFileRenderContexts(project: templateProject, metadataIndex: templateIndex);
                         renderContexts = sourceFileRenderContexts;
                     }
                     else
@@ -795,19 +861,20 @@ public sealed class TypewriterGenerator : ITypewriterGenerator
         CancellationToken cancellationToken)
     {
         var includedMetadata = new List<ProjectMetadata>();
-        foreach (var includedProjectPath in includedProjectPaths)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var included = await _metadataProvider.GetMetadataAsync(
-                project: new ProjectContext(
+        var loadedProjects = await _metadataProvider.GetMetadataAsync(
+            projects: includedProjectPaths
+                .Select(selector: includedProjectPath => new ProjectContext(
                     ProjectPath: includedProjectPath,
                     WorkspacePath: workspace.RootPath,
                     TargetFramework: request.Configuration.DefaultTargetFramework,
                     RunFullDiagnostics: request.Mode == GenerationMode.Validate)
                 {
                     PerformanceSink = performanceTrace.MetadataSink,
-                },
-                cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+                })
+                .ToArray(),
+            cancellationToken: cancellationToken).ConfigureAwait(continueOnCapturedContext: false);
+        foreach (var included in loadedProjects)
+        {
             foreach (var diagnostic in included.Diagnostics)
             {
                 diagnostics.Add(item: diagnostic);

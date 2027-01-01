@@ -275,6 +275,137 @@ public sealed class TypewriterGeneratorIncludeProjectTests
         }
     }
 
+    [Fact]
+    public async Task GenerateAsyncSkipsCurrentProjectWhenTemplateExcludesIt()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var appProjectPath = Path.Combine(path1: directory, path2: "App", path3: "App.csproj");
+            var contractsProjectPath = Path.Combine(path1: directory, path2: "Contracts", path3: "Contracts.csproj");
+            Directory.CreateDirectory(path: Path.GetDirectoryName(path: appProjectPath)!);
+            Directory.CreateDirectory(path: Path.GetDirectoryName(path: contractsProjectPath)!);
+            await File.WriteAllTextAsync(path: appProjectPath, contents: "<Project />");
+            await File.WriteAllTextAsync(path: contractsProjectPath, contents: "<Project />");
+
+            var localModel = CreateClassMetadata(name: "LocalDto");
+            var sharedModel = CreateClassMetadata(name: "SharedDto");
+            var metadataProvider = new ProjectMappedMetadataProvider(
+                metadataByProjectPath: new Dictionary<string, ProjectMetadata>(comparer: StringComparer.OrdinalIgnoreCase)
+                {
+                    [key: appProjectPath] = new ProjectMetadata(
+                        ProjectPath: appProjectPath,
+                        SourceFiles: [new SourceFileMetadata(Path: Path.Combine(path1: directory, path2: "App", path3: "LocalDto.cs"), Types: [localModel])],
+                        Types: [localModel],
+                        Diagnostics: []),
+                    [key: contractsProjectPath] = new ProjectMetadata(
+                        ProjectPath: contractsProjectPath,
+                        SourceFiles: [new SourceFileMetadata(Path: Path.Combine(path1: directory, path2: "Contracts", path3: "SharedDto.cs"), Types: [sharedModel])],
+                        Types: [sharedModel],
+                        Diagnostics: []),
+                });
+
+            var templatePath = Path.Combine(path1: directory, path2: "App", path3: "Models.tst");
+            var generator = new TypewriterGenerator(
+                templateDiscovery: new StaticTemplateDiscovery(
+                    templates: new TemplateFile(
+                        Path: templatePath,
+                        Content: """
+                                 ${
+                                     Template(Settings settings)
+                                     {
+                                         settings.IncludeProject("Contracts").ExcludeCurrentProject();
+                                     }
+                                 }
+                                 $Classes[
+                                 export class $Name {
+                                 }
+                                 ]
+                                 """)),
+                metadataProvider: metadataProvider,
+                fileWriter: new PassthroughFileWriter());
+
+            var result = await generator.GenerateAsync(
+                request: new GenerationRequest(
+                    WorkspacePath: directory,
+                    ProjectPath: appProjectPath,
+                    TemplatePath: templatePath,
+                    Mode: GenerationMode.Generate,
+                    Configuration: TypewriterConfiguration.Default),
+                cancellationToken: CancellationToken.None);
+
+            result.Success.Should().BeTrue(because: string.Join(separator: Environment.NewLine, values: result.Diagnostics.Select(selector: diagnostic => diagnostic.Message)));
+            metadataProvider.Projects.Select(selector: project => project.ProjectPath).Should().Equal(contractsProjectPath);
+            result.GeneratedFiles.Should().ContainSingle()
+                .Which.Path.Should().Be(Path.Combine(path1: directory, path2: "App", path3: "SharedDto.ts"));
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
+    public async Task GenerateAsyncKeepsCurrentProjectWhenTemplateExcludesItWithoutIncludedProjects()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var appProjectPath = Path.Combine(path1: directory, path2: "App", path3: "App.csproj");
+            Directory.CreateDirectory(path: Path.GetDirectoryName(path: appProjectPath)!);
+            await File.WriteAllTextAsync(path: appProjectPath, contents: "<Project />");
+
+            var localModel = CreateClassMetadata(name: "LocalDto");
+            var metadataProvider = new ProjectMappedMetadataProvider(
+                metadataByProjectPath: new Dictionary<string, ProjectMetadata>(comparer: StringComparer.OrdinalIgnoreCase)
+                {
+                    [key: appProjectPath] = new ProjectMetadata(
+                        ProjectPath: appProjectPath,
+                        SourceFiles: [new SourceFileMetadata(Path: Path.Combine(path1: directory, path2: "App", path3: "LocalDto.cs"), Types: [localModel])],
+                        Types: [localModel],
+                        Diagnostics: []),
+                });
+
+            var templatePath = Path.Combine(path1: directory, path2: "App", path3: "Models.tst");
+            var generator = new TypewriterGenerator(
+                templateDiscovery: new StaticTemplateDiscovery(
+                    templates: new TemplateFile(
+                        Path: templatePath,
+                        Content: """
+                                 ${
+                                     Template(Settings settings)
+                                     {
+                                         settings.ExcludeCurrentProject();
+                                     }
+                                 }
+                                 $Classes[
+                                 export class $Name {
+                                 }
+                                 ]
+                                 """)),
+                metadataProvider: metadataProvider,
+                fileWriter: new PassthroughFileWriter());
+
+            var result = await generator.GenerateAsync(
+                request: new GenerationRequest(
+                    WorkspacePath: directory,
+                    ProjectPath: appProjectPath,
+                    TemplatePath: templatePath,
+                    Mode: GenerationMode.Generate,
+                    Configuration: TypewriterConfiguration.Default),
+                cancellationToken: CancellationToken.None);
+
+            result.Success.Should().BeTrue(because: string.Join(separator: Environment.NewLine, values: result.Diagnostics.Select(selector: diagnostic => diagnostic.Message)));
+            metadataProvider.Projects.Should().ContainSingle();
+            result.GeneratedFiles.Should().ContainSingle()
+                .Which.Path.Should().Be(Path.Combine(path1: directory, path2: "App", path3: "LocalDto.ts"));
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
     private static TypeMetadata CreateClassMetadata(string name) =>
         new(
             Name: name,
@@ -362,6 +493,11 @@ public sealed class TypewriterGeneratorIncludeProjectTests
                     ? metadata
                     : new ProjectMetadata(ProjectPath: project.ProjectPath, SourceFiles: [], Types: [], Diagnostics: []));
         }
+
+        public async Task<IReadOnlyList<ProjectMetadata>> GetMetadataAsync(
+            IReadOnlyList<ProjectContext> projects,
+            CancellationToken cancellationToken) =>
+            await Task.WhenAll(tasks: projects.Select(selector: project => GetMetadataAsync(project: project, cancellationToken: cancellationToken))).ConfigureAwait(continueOnCapturedContext: false);
     }
 
     private sealed class PassthroughFileWriter : IGeneratedFileWriter

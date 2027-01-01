@@ -105,6 +105,11 @@ public sealed class GenerationScalingTests
         public Task<ProjectMetadata> GetMetadataAsync(
             ProjectContext project,
             CancellationToken cancellationToken) => Task.FromResult(result: metadata);
+
+        public async Task<IReadOnlyList<ProjectMetadata>> GetMetadataAsync(
+            IReadOnlyList<ProjectContext> projects,
+            CancellationToken cancellationToken) =>
+            await Task.WhenAll(tasks: projects.Select(selector: project => GetMetadataAsync(project: project, cancellationToken: cancellationToken))).ConfigureAwait(continueOnCapturedContext: false);
     }
 
     private sealed class Writer : IGeneratedFileWriter

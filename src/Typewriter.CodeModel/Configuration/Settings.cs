@@ -26,6 +26,8 @@ public class Settings
 
     public virtual string SingleFileName { get; private set; } = string.Empty;
 
+    public virtual bool IsCurrentProjectExcluded { get; private set; }
+
     public virtual char StringLiteralCharacter => _stringLiteralCharacter;
 
     public virtual string DateTypeGeneration { get; private set; } = TypeScriptTypeDefaults.DefaultDateType;
@@ -130,6 +132,12 @@ public class Settings
 
     public virtual Settings IncludeAllProjects()
     {
+        return this;
+    }
+
+    public virtual Settings ExcludeCurrentProject()
+    {
+        IsCurrentProjectExcluded = true;
         return this;
     }
 
