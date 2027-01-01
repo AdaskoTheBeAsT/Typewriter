@@ -48,7 +48,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     {
         ArgumentNullException.ThrowIfNull(argument: project);
 
-        var loadedProjects = new Dictionary<string, ProjectMetadataBuildResult>(comparer: StringComparer.OrdinalIgnoreCase);
+        var loadedProjects = new Dictionary<ProjectMetadataCacheKey, ProjectMetadataBuildResult>();
         var loadingProjects = new HashSet<string>(comparer: StringComparer.OrdinalIgnoreCase);
         return GetMergedMetadataAsync(
             projectLoader: _projectLoader.CreateSession(),
@@ -73,7 +73,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     {
         ArgumentNullException.ThrowIfNull(argument: project);
 
-        var loadedProjects = new Dictionary<string, ProjectMetadataBuildResult>(comparer: StringComparer.OrdinalIgnoreCase);
+        var loadedProjects = new Dictionary<ProjectMetadataCacheKey, ProjectMetadataBuildResult>();
         var loadingProjects = new HashSet<string>(comparer: StringComparer.OrdinalIgnoreCase);
         var result = await GetMetadataCoreAsync(
             projectLoader: _projectLoader.CreateSession(),
@@ -108,7 +108,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     private static async Task<ProjectMetadata> GetMergedMetadataAsync(
         IProjectWorkspaceLoader projectLoader,
         ProjectContext project,
-        IDictionary<string, ProjectMetadataBuildResult> loadedProjects,
+        IDictionary<ProjectMetadataCacheKey, ProjectMetadataBuildResult> loadedProjects,
         ISet<string> loadingProjects,
         ManifestValidationSession validationSession,
         CancellationToken cancellationToken)
@@ -130,24 +130,24 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     private static async Task<ProjectMetadataBuildResult> GetMetadataCoreAsync(
         IProjectWorkspaceLoader projectLoader,
         ProjectContext project,
-        IDictionary<string, ProjectMetadataBuildResult> loadedProjects,
+        IDictionary<ProjectMetadataCacheKey, ProjectMetadataBuildResult> loadedProjects,
         ISet<string> loadingProjects,
         ManifestValidationSession validationSession,
         CancellationToken cancellationToken)
 #pragma warning restore MA0051 // Method is too long
     {
         var projectPath = Path.GetFullPath(path: project.ProjectPath);
-        if (loadedProjects.TryGetValue(key: projectPath, value: out var cachedResult))
-        {
-            return cachedResult;
-        }
-
         var validationVersion = validationSession.Version;
         var metadataCacheKey = new ProjectMetadataCacheKey(
             ProjectPath: projectPath,
             WorkspacePath: Path.GetFullPath(path: project.WorkspacePath),
             TargetFramework: project.TargetFramework ?? string.Empty,
             RunFullDiagnostics: project.RunFullDiagnostics);
+        if (loadedProjects.TryGetValue(key: metadataCacheKey, value: out var cachedResult))
+        {
+            return cachedResult;
+        }
+
         var timer = new MetadataStageTimer(project: project);
         var cacheLookup = LookupCache(cacheKey: metadataCacheKey, validationSession: validationSession);
         if (project.PerformanceSink is not null)
@@ -158,7 +158,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         if (cacheLookup.Outcome == CacheLookupOutcome.Hit)
         {
             cachedResult = cacheLookup.Result!;
-            loadedProjects[key: projectPath] = cachedResult;
+            loadedProjects[key: metadataCacheKey] = cachedResult;
             return cachedResult;
         }
 
@@ -181,6 +181,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
             if (!File.Exists(path: projectPath))
             {
                 return CacheResult(
+                    cacheKey: metadataCacheKey,
                     projectPath: projectPath,
                     result: new ProjectMetadataBuildResult(
                         LocalMetadata: CreateProjectFileMissingMetadata(projectPath: projectPath),
@@ -199,6 +200,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         if (loadedProject.Diagnostics.Any(predicate: diagnostic => diagnostic.Severity == Typewriter.Abstractions.DiagnosticSeverity.Error))
         {
             return CacheResult(
+                cacheKey: metadataCacheKey,
                 projectPath: projectPath,
                 result: new ProjectMetadataBuildResult(
                     LocalMetadata: CreateProjectLoadFailedMetadata(projectPath: projectPath, diagnostics: loadedProject.Diagnostics),
@@ -218,7 +220,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
                     project: new ProjectContext(
                         ProjectPath: projectReference,
                         WorkspacePath: project.WorkspacePath,
-                        TargetFramework: project.TargetFramework ?? loadedProject.TargetFramework)
+                        TargetFramework: loadedProject.TargetFramework ?? project.TargetFramework)
                     {
                         PerformanceSink = project.PerformanceSink,
                     },
@@ -252,6 +254,7 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
         AddCachedResult(cacheKey: metadataCacheKey, result: result, loadedProject: loadedProject, validatedVersion: validationVersion);
         timer.Complete(stage: "Cache publication");
         return CacheResult(
+            cacheKey: metadataCacheKey,
             projectPath: projectPath,
             result: result,
             loadedProjects: loadedProjects,
@@ -688,13 +691,14 @@ public sealed partial class CSharpProjectMetadataProvider : IProjectMetadataProv
     }
 
     private static ProjectMetadataBuildResult CacheResult(
+        ProjectMetadataCacheKey cacheKey,
         string projectPath,
         ProjectMetadataBuildResult result,
-        IDictionary<string, ProjectMetadataBuildResult> loadedProjects,
+        IDictionary<ProjectMetadataCacheKey, ProjectMetadataBuildResult> loadedProjects,
         ISet<string> loadingProjects)
     {
         loadingProjects.Remove(item: projectPath);
-        loadedProjects[key: projectPath] = result;
+        loadedProjects[key: cacheKey] = result;
         return result;
     }
 

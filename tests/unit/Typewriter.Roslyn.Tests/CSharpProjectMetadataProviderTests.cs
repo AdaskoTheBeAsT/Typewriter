@@ -1179,6 +1179,112 @@ public sealed class CSharpProjectMetadataProviderTests
     }
 
     [Fact]
+    public async Task GetMetadataPropagatesLoadedTargetFrameworkToTransitiveAndDiamondProjectReferences()
+    {
+        var directory = CreateProjectDirectory();
+        try
+        {
+            var leafDirectory = Path.Combine(path1: directory, path2: "Leaf");
+            var midDirectory = Path.Combine(path1: directory, path2: "Mid");
+            var appDirectory = Path.Combine(path1: directory, path2: "App");
+            Directory.CreateDirectory(path: leafDirectory);
+            Directory.CreateDirectory(path: midDirectory);
+            Directory.CreateDirectory(path: appDirectory);
+
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: leafDirectory, path2: "Leaf.csproj"),
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks>
+                            </PropertyGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: leafDirectory, path2: "LeafModel.cs"),
+                contents: """
+                          namespace Leaf;
+
+                          public sealed class LeafModel
+                          {
+                          #if NETSTANDARD2_0
+                              public int StandardValue { get; set; }
+                          #endif
+                          #if NET10_0
+                              public int Net10Value { get; set; }
+                          #endif
+                          }
+                          """);
+
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: midDirectory, path2: "Mid.csproj"),
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>netstandard2.0</TargetFramework>
+                            </PropertyGroup>
+                            <ItemGroup>
+                              <ProjectReference Include="..\Leaf\Leaf.csproj" />
+                            </ItemGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: midDirectory, path2: "MidModel.cs"),
+                contents: """
+                          namespace Mid;
+
+                          public sealed class MidModel
+                          {
+                              public Leaf.LeafModel Leaf { get; set; } = new();
+                              public int ReadStandard() => Leaf.StandardValue;
+                          }
+                          """);
+
+            var appProjectPath = Path.Combine(path1: appDirectory, path2: "App.csproj");
+            await File.WriteAllTextAsync(
+                path: appProjectPath,
+                contents: """
+                          <Project Sdk="Microsoft.NET.Sdk">
+                            <PropertyGroup>
+                              <TargetFramework>net10.0</TargetFramework>
+                            </PropertyGroup>
+                            <ItemGroup>
+                              <ProjectReference Include="..\Leaf\Leaf.csproj" />
+                              <ProjectReference Include="..\Mid\Mid.csproj" />
+                            </ItemGroup>
+                          </Project>
+                          """);
+            await File.WriteAllTextAsync(
+                path: Path.Combine(path1: appDirectory, path2: "AppModel.cs"),
+                contents: """
+                          namespace App;
+
+                          public sealed class AppModel
+                          {
+                              public Mid.MidModel Mid { get; set; } = new();
+                              public Leaf.LeafModel DirectLeaf { get; set; } = new();
+                              public int ReadNet10() => DirectLeaf.Net10Value;
+                          }
+                          """);
+
+            var provider = new CSharpProjectMetadataProvider();
+
+            var metadata = await provider.GetMetadataAsync(
+                project: new ProjectContext(ProjectPath: appProjectPath, WorkspacePath: directory, TargetFramework: "net10.0"),
+                cancellationToken: CancellationToken.None);
+
+            metadata.Diagnostics.Should().BeEmpty();
+            metadata.Types.Should().Contain(type => type.FullName == "App.AppModel");
+            metadata.Types.Should().Contain(type => type.FullName == "Mid.MidModel");
+            metadata.Types.Should().Contain(type => type.FullName == "Leaf.LeafModel");
+        }
+        finally
+        {
+            await DeleteDirectoryWithRetryAsync(directory: directory);
+        }
+    }
+
+    [Fact]
     public async Task GetMetadataRunsSourceGeneratorsBeforeCollectingDiagnostics()
     {
         var directory = CreateProjectDirectory();
