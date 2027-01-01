@@ -5,6 +5,7 @@ namespace Typewriter.Buildalyzer;
 
 public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
 {
+    private const string BuildDependsOnPropertyName = "BuildDependsOn";
     private const string CreateSatelliteAssembliesDependsOnPropertyName = "CreateSatelliteAssembliesDependsOn";
     private const string PrepareForRunDependsOnPropertyName = "PrepareForRunDependsOn";
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
@@ -139,8 +140,8 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
         var isInnerBuild = !string.IsNullOrWhiteSpace(value: requestedTargetFramework) || !analyzer.ProjectFile.IsMultiTargeted;
         var results = BuildProject(analyzer: analyzer, requestedTargetFramework: requestedTargetFramework, isInnerBuild: isInnerBuild);
 
-        // ProjectFile does not read TargetFrameworks set in an import, so only MSBuild can tell the project is multi-targeted.
-        if (isInnerBuild && analyzer.ProjectFile.TargetFrameworks.Length == 0 && IsMissingCompileTarget(results: results))
+        // ProjectFile inspects raw XML without evaluating conditions or imports, so only MSBuild can tell whether the project is multi-targeted.
+        if (isInnerBuild && string.IsNullOrWhiteSpace(value: requestedTargetFramework) && IsMissingCompileTarget(results: results))
         {
             results = BuildProject(analyzer: analyzer, requestedTargetFramework: requestedTargetFramework, isInnerBuild: false);
         }
@@ -272,7 +273,11 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
     private static bool IsMissingCompileTarget(global::Buildalyzer.IAnalyzerResults results) =>
         results.BuildEventArguments
             .OfType<BuildErrorEventArgs>()
-            .Any(predicate: error => string.Equals(a: error.Code, b: "MSB4057", comparisonType: StringComparison.Ordinal));
+            .Any(
+                predicate: error =>
+                    string.Equals(a: error.Code, b: "MSB4057", comparisonType: StringComparison.Ordinal)
+                    && error.LineNumber == 0
+                    && (error.Message?.Contains(value: "Compile", comparisonType: StringComparison.Ordinal) ?? false));
 
     private static IReadOnlyList<GenerationDiagnostic> CreateBuildErrorDiagnostics(
         global::Buildalyzer.IAnalyzerResults results,
@@ -453,6 +458,10 @@ public sealed class MsBuildProjectLoader : IProjectWorkspaceLoader
             // The outer build of a multi-targeted project has no Compile target.
             environmentOptions.TargetsToBuild.Add(item: "Build");
             environmentOptions.GlobalProperties[key: "InnerTargets"] = "Compile";
+
+            // A conditional <TargetFrameworks> can evaluate to a single-targeted build where
+            // Build ignores InnerTargets; reduce Build to Compile so IncrementalClean does not run.
+            environmentOptions.GlobalProperties[key: BuildDependsOnPropertyName] = "Compile";
         }
 
         environmentOptions.GlobalProperties[key: "NonExistentFile"] = Path.Combine(path1: "__NonExistentSubDir__", path2: "__NonExistentFile__");
